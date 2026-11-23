@@ -42,6 +42,7 @@ from app.services.sms_gateway import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_TEMPLATE_NAME = "EMI Payment Reminder"
+CYCLE_ENDED_TEMPLATE_NAME = "Cycle-Ended Balance Reminder"
 
 DEFAULT_TEMPLATES = [
     {
@@ -66,6 +67,28 @@ DEFAULT_TEMPLATES = [
         ),
         "is_active": True,
     },
+    {
+        "name": CYCLE_ENDED_TEMPLATE_NAME,
+        "channel": "sms",
+        "subject": "Cycle-Ended Balance Reminder",
+        "body_template": (
+            "Dear {customer}, your {emi_months}-month handset EMI cycle ended on "
+            "{cycle_end_date}. However, an outstanding balance of Nu. {balance_due} "
+            "remains unpaid. Kindly deposit the amount into A/c No. {payment_account} "
+            "and share the payment proof at {payment_email}. Thank you."
+        ),
+        "variables": json.dumps(
+            [
+                "customer",
+                "emi_months",
+                "cycle_end_date",
+                "balance_due",
+                "payment_account",
+                "payment_email",
+            ]
+        ),
+        "is_active": True,
+    },
 ]
 
 AVAILABLE_TEMPLATE_VARIABLES = [
@@ -77,6 +100,8 @@ AVAILABLE_TEMPLATE_VARIABLES = [
     "item",
     "reference",
     "aging_bucket",
+    "emi_months",
+    "cycle_end_date",
     "payment_account",
     "payment_email",
 ]
@@ -87,44 +112,46 @@ AVAILABLE_TEMPLATE_VARIABLES = [
 # ---------------------------------------------------------------------------
 
 async def ensure_default_templates(session: AsyncSession) -> List[NotificationTemplate]:
-    """Ensure exactly one SMS reminder template exists.
+    """Ensure the two SMS reminder templates exist.
 
     Existing template text is never overwritten here so edits made in the UI
-    survive restarts. The Alembic migration is responsible for one-time
-    replacements of the old three-template defaults.
+    survive restarts. One template covers active EMI cycles, the other covers
+    customers whose cycle has ended but who still owe a balance.
     """
     result = await session.execute(select(NotificationTemplate))
     existing = list(result.scalars().all())
-    t_data = DEFAULT_TEMPLATES[0]
-
-    default = next((t for t in existing if t.name == t_data["name"]), None)
+    kept: List[NotificationTemplate] = []
     changed = False
 
-    if default is None:
-        default = NotificationTemplate(
-            name=t_data["name"],
-            channel=t_data["channel"],
-            subject=t_data["subject"],
-            body_template=t_data["body_template"],
-            variables=t_data["variables"],
-            is_active=t_data["is_active"],
-        )
-        session.add(default)
-        changed = True
-    elif not default.is_active:
-        default.is_active = True
-        changed = True
+    for t_data in DEFAULT_TEMPLATES:
+        template = next((t for t in existing if t.name == t_data["name"]), None)
+        if template is None:
+            template = NotificationTemplate(
+                name=t_data["name"],
+                channel=t_data["channel"],
+                subject=t_data["subject"],
+                body_template=t_data["body_template"],
+                variables=t_data["variables"],
+                is_active=t_data["is_active"],
+            )
+            session.add(template)
+            changed = True
+        elif not template.is_active:
+            template.is_active = True
+            changed = True
+        kept.append(template)
 
     for template in existing:
-        if template is not default:
+        if template not in kept:
             await session.delete(template)
             changed = True
 
     if changed:
         await session.commit()
-        await session.refresh(default)
+        for template in kept:
+            await session.refresh(template)
 
-    return [default]
+    return kept
 
 
 async def list_templates(session: AsyncSession) -> List[NotificationTemplateResponse]:
@@ -337,6 +364,58 @@ def _format_installments(value: Any) -> str:
     return f"{count} installment" if count == 1 else f"{count} installments"
 
 
+def _format_cycle_end_date(value: Any) -> str:
+    """Format an EMI cycle end date as e.g. '31 October 2026'."""
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        value = value.date()
+    if isinstance(value, date):
+        return f"{value.day} {value.strftime('%B')} {value.year}"
+    return str(value)
+
+
+def _template_audience(template: Any) -> str:
+    """Which customers a template is meant for."""
+    if getattr(template, "name", None) == CYCLE_ENDED_TEMPLATE_NAME:
+        return "cycle_ended"
+    return "active"
+
+
+def _audience_template(
+    templates: List[NotificationTemplateResponse],
+    cycle_ended: bool,
+) -> Optional[NotificationTemplateResponse]:
+    """Return the template dedicated to this audience."""
+    audience = "cycle_ended" if cycle_ended else "active"
+    return next((t for t in templates if _template_audience(t) == audience), None)
+
+
+def _select_template_text(
+    templates: List[NotificationTemplateResponse],
+    template_id: Optional[int],
+    custom_template: Optional[str],
+    cycle_ended: bool,
+) -> Optional[str]:
+    """Pick the SMS text for a candidate.
+
+    A custom template (used by API clients for one-off previews) always wins.
+    The admin-selected template is used for its own audience; the other audience
+    keeps its dedicated template so both messages stay independent.
+    """
+    if custom_template and custom_template.strip():
+        return custom_template.strip()
+
+    audience = "cycle_ended" if cycle_ended else "active"
+    if template_id:
+        selected = next((t for t in templates if t.id == template_id), None)
+        if selected is not None and _template_audience(selected) == audience:
+            return selected.body_template
+
+    default = _audience_template(templates, cycle_ended)
+    return default.body_template if default else None
+
+
 def _render_sms_template(
     template: str,
     candidate_data: Dict[str, Any],
@@ -383,22 +462,14 @@ async def get_reminder_candidates(
     # Ensure default templates
     templates_list = await list_templates(session)
 
-    # Determine default template text to render preview
-    selected_template_text = None
-    if custom_template and custom_template.strip():
-        selected_template_text = custom_template.strip()
-    elif template_id:
-        for t in templates_list:
-            if t.id == template_id:
-                selected_template_text = t.body_template
-                break
-    if not selected_template_text and templates_list:
-        selected_template_text = templates_list[0].body_template
+    # Reminders are based on the real current month. A customer whose EMI cycle
+    # has ended is still eligible when any balance remains unpaid, even if no
+    # installment row is currently overdue (e.g. the final month was never
+    # uploaded).
+    today = date.today()
+    month_start = date(today.year, today.month, 1)
 
-    # Query contracts with due installments
-    month_start = date(date.today().year, date.today().month, 1)
-
-    # Contract installment aggregation subquery
+    # Installments that are already past due.
     subq = (
         select(
             Installment.contract_id,
@@ -420,10 +491,37 @@ async def get_reminder_candidates(
         .subquery()
     )
 
+    # All payments received for a contract, regardless of installment month.
+    all_rec_subq = (
+        select(
+            Installment.contract_id,
+            func.coalesce(func.sum(Installment.received_amount), 0).label("total_all_rec"),
+        )
+        .group_by(Installment.contract_id)
+        .subquery()
+    )
+
     query = (
-        select(Contract, subq.c.total_due, subq.c.total_rec, subq.c.unpaid_installments)
-        .join(subq, Contract.id == subq.c.contract_id)
-        .where(subq.c.total_due > subq.c.total_rec)
+        select(
+            Contract,
+            subq.c.total_due,
+            subq.c.total_rec,
+            subq.c.unpaid_installments,
+            all_rec_subq.c.total_all_rec,
+        )
+        .outerjoin(subq, Contract.id == subq.c.contract_id)
+        .outerjoin(all_rec_subq, Contract.id == all_rec_subq.c.contract_id)
+        .where(
+            or_(
+                subq.c.total_due > subq.c.total_rec,
+                and_(
+                    Contract.end_date.isnot(None),
+                    Contract.end_date < today,
+                    (func.coalesce(Contract.sales_amount, 0) + func.coalesce(Contract.gst, 0))
+                    > func.coalesce(all_rec_subq.c.total_all_rec, 0),
+                ),
+            )
+        )
     )
 
     if region and region.lower() != "all":
@@ -454,18 +552,25 @@ async def get_reminder_candidates(
     with_mobile = 0
     missing_mobile = 0
 
-    for contract, total_due, total_rec, unpaid_installments in results:
+    for contract, total_due, total_rec, unpaid_installments, total_all_rec in results:
         due_val = Decimal(str(total_due or 0))
         rec_val = Decimal(str(total_rec or 0))
-        balance_due = float(max(Decimal(0), due_val - rec_val))
-
-        if balance_due < min_balance:
-            continue
+        all_rec_val = Decimal(str(total_all_rec or 0))
+        installment_balance = float(max(Decimal(0), due_val - rec_val))
 
         monthly = float(contract.monthly_deduction or 0)
         sales = float(contract.sales_amount or 0)
         gst = float(contract.gst or 0)
-        outstanding = float(max(Decimal(0), Decimal(str(sales)) + Decimal(str(gst)) - rec_val))
+        outstanding = float(
+            max(Decimal(0), Decimal(str(sales)) + Decimal(str(gst)) - all_rec_val)
+        )
+        cycle_ended = contract.end_date is not None and contract.end_date < today
+        # Once the cycle is over the whole remaining balance is due, even when
+        # no individual installment row is marked overdue.
+        balance_due = max(installment_balance, outstanding) if cycle_ended else installment_balance
+
+        if balance_due < min_balance:
+            continue
 
         # Calculate installments due and aging bucket
         b_name, alert_name = _aging_bucket(balance_due, monthly)
@@ -506,11 +611,16 @@ async def get_reminder_candidates(
             "installments_text": _format_installments(unpaid_installments),
             "aging_bucket": b_name,
             "overall_outstanding": outstanding,
+            "emi_months": contract.emi_months or 0,
+            "cycle_end_date": _format_cycle_end_date(contract.end_date) if cycle_ended else "",
             "mobile": digits,
             "payment_account": settings.SMS_PAYMENT_ACCOUNT,
             "payment_email": settings.SMS_PAYMENT_EMAIL,
         }
-        msg = _render_sms_template(selected_template_text or "", data_dict)
+        template_text = _select_template_text(
+            templates_list, template_id, custom_template, cycle_ended
+        )
+        msg = _render_sms_template(template_text or "", data_dict)
 
         candidates.append(
             ReminderCandidate(
@@ -528,6 +638,7 @@ async def get_reminder_candidates(
                 months_left=int(outstanding / monthly) if monthly > 0 else None,
                 aging_bucket=b_name,
                 alert=alert_name,
+                cycle_ended=cycle_ended,
                 rendered_message=msg,
             )
         )
@@ -559,19 +670,11 @@ async def send_customer_reminders(
     """
     templates_list = await list_templates(session)
 
-    selected_template_text = None
-    if custom_template and custom_template.strip():
-        selected_template_text = custom_template.strip()
-    elif template_id:
-        for t in templates_list:
-            if t.id == template_id:
-                selected_template_text = t.body_template
-                break
-    if not selected_template_text and templates_list:
-        selected_template_text = templates_list[0].body_template
-
-    # Fetch contracts
-    month_start = date(date.today().year, date.today().month, 1)
+    # Fetch contracts. The same eligibility rule as the preview applies so a
+    # selected cycle-ended customer is still dispatched when their balance is
+    # not represented by an overdue installment row.
+    today = date.today()
+    month_start = date(today.year, today.month, 1)
 
     subq = (
         select(
@@ -594,9 +697,25 @@ async def send_customer_reminders(
         .subquery()
     )
 
+    all_rec_subq = (
+        select(
+            Installment.contract_id,
+            func.coalesce(func.sum(Installment.received_amount), 0).label("total_all_rec"),
+        )
+        .group_by(Installment.contract_id)
+        .subquery()
+    )
+
     query = (
-        select(Contract, subq.c.total_due, subq.c.total_rec, subq.c.unpaid_installments)
-        .join(subq, Contract.id == subq.c.contract_id)
+        select(
+            Contract,
+            subq.c.total_due,
+            subq.c.total_rec,
+            subq.c.unpaid_installments,
+            all_rec_subq.c.total_all_rec,
+        )
+        .outerjoin(subq, Contract.id == subq.c.contract_id)
+        .outerjoin(all_rec_subq, Contract.id == all_rec_subq.c.contract_id)
         .where(Contract.id.in_(contract_ids))
     )
     results = (await session.execute(query)).all()
@@ -611,10 +730,28 @@ async def send_customer_reminders(
     # while the database session stays single-threaded.
     targets: List[Dict[str, Any]] = []
 
-    for contract, total_due, total_rec, unpaid_installments in results:
+    for contract, total_due, total_rec, unpaid_installments, total_all_rec in results:
         due_val = Decimal(str(total_due or 0))
         rec_val = Decimal(str(total_rec or 0))
-        balance_due = float(max(Decimal(0), due_val - rec_val))
+        all_rec_val = Decimal(str(total_all_rec or 0))
+        installment_balance = float(max(Decimal(0), due_val - rec_val))
+        outstanding = float(
+            max(
+                Decimal(0),
+                Decimal(str(contract.sales_amount or 0))
+                + Decimal(str(contract.gst or 0))
+                - all_rec_val,
+            )
+        )
+        cycle_ended = contract.end_date is not None and contract.end_date < today
+        balance_due = max(installment_balance, outstanding) if cycle_ended else installment_balance
+
+        audience_template = _audience_template(templates_list, cycle_ended)
+        subject = (
+            audience_template.subject
+            if audience_template and audience_template.subject
+            else ("Cycle-Ended Balance Reminder" if cycle_ended else "EMI Due Reminder")
+        )
 
         raw_phone = str(contract.mobile or "").strip()
         phone = normalize_phone(raw_phone)
@@ -628,7 +765,7 @@ async def send_customer_reminders(
                     recipient_type="customer",
                     recipient_id=raw_phone or "unknown",
                     channel="sms",
-                    subject="EMI Due Reminder",
+                    subject=subject,
                     body=f"Skipped: Missing or invalid mobile number for contract {contract.reference}",
                     status="failed",
                     error="No valid phone number",
@@ -653,17 +790,24 @@ async def send_customer_reminders(
             "installments_due": int(unpaid_installments or 0),
             "installments_text": _format_installments(unpaid_installments),
             "aging_bucket": b_name,
+            "overall_outstanding": outstanding,
+            "emi_months": contract.emi_months or 0,
+            "cycle_end_date": _format_cycle_end_date(contract.end_date) if cycle_ended else "",
             "mobile": phone,
             "payment_account": settings.SMS_PAYMENT_ACCOUNT,
             "payment_email": settings.SMS_PAYMENT_EMAIL,
         }
-        rendered_msg = _render_sms_template(selected_template_text or "", data_dict)
+        template_text = _select_template_text(
+            templates_list, template_id, custom_template, cycle_ended
+        )
+        rendered_msg = _render_sms_template(template_text or "", data_dict)
 
         targets.append(
             {
                 "contract": contract,
                 "phone": phone,
                 "message": rendered_msg,
+                "subject": subject,
                 "customer": clean_name,
                 "balance_due": balance_due,
             }
@@ -725,7 +869,7 @@ async def send_customer_reminders(
                 recipient_type="customer",
                 recipient_id=target["phone"],
                 channel="sms",
-                subject="EMI Due Reminder",
+                subject=target["subject"],
                 body=target["message"],
                 status=status,
                 sent_at=now if status == "sent" else None,

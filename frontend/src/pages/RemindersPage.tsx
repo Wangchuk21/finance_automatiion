@@ -50,13 +50,24 @@ const AGING_BUCKETS = [
 
 const SMS_TAGS = [
   "customer",
+  "balance_due",
   "balance_due_short",
   "installments_text",
   "item",
   "reference",
+  "emi_months",
+  "cycle_end_date",
   "payment_account",
   "payment_email",
 ];
+
+const CYCLE_ENDED_TEMPLATE_NAME = "Cycle-Ended Balance Reminder";
+
+function templateLabel(template: NotificationTemplate): string {
+  return template.name === CYCLE_ENDED_TEMPLATE_NAME
+    ? "Cycle ended, balance unpaid"
+    : "Active EMI cycle";
+}
 
 export function RemindersPage() {
   const { user } = useAuth();
@@ -256,7 +267,7 @@ export function RemindersPage() {
             Customer Payment Reminders (SMS)
           </h1>
           <p className="text-text-secondary mt-1 text-sm">
-            Generate and dispatch automated SMS payment reminders to customers with overdue balances.
+            Generate and dispatch SMS payment reminders to customers with unpaid balances, including those whose EMI cycle has ended.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -491,20 +502,34 @@ export function RemindersPage() {
                   <CardTitle className="text-sm font-semibold">SMS Message</CardTitle>
                   <CardDescription className="text-xs">
                     {isAdmin
-                      ? "Edit the message sent to customers, then save it for all future reminders."
-                      : "Preview of the message sent to customers."}
+                      ? "Edit the message for the selected group, then save it for future reminders."
+                      : "Preview of the messages sent to customers."}
                   </CardDescription>
                 </div>
-                {isAdmin && (
-                  <Button
-                    size="sm"
-                    onClick={handleSaveTemplate}
-                    disabled={!activeTemplate || savingTemplate || !templateDraft.trim()}
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="SMS template"
+                    value={selectedTemplateId ?? ""}
+                    onChange={(e) => setSelectedTemplateId(Number(e.target.value))}
+                    className="h-8 rounded-md border border-border bg-card px-2 text-xs text-text-primary focus:outline-none focus:ring-1 focus:ring-primary"
                   >
-                    <Save className="h-3.5 w-3.5 mr-1.5" />
-                    {savingTemplate ? "Saving..." : "Save message"}
-                  </Button>
-                )}
+                    {templates.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {templateLabel(t)}
+                      </option>
+                    ))}
+                  </select>
+                  {isAdmin && (
+                    <Button
+                      size="sm"
+                      onClick={handleSaveTemplate}
+                      disabled={!activeTemplate || savingTemplate || !templateDraft.trim()}
+                    >
+                      <Save className="h-3.5 w-3.5 mr-1.5" />
+                      {savingTemplate ? "Saving..." : "Save message"}
+                    </Button>
+                  )}
+                </div>
               </div>
             </CardHeader>
             <CardContent className="p-4 bg-neutral-light/20">
@@ -514,7 +539,11 @@ export function RemindersPage() {
                 readOnly={!isAdmin}
                 rows={4}
                 className="w-full text-xs font-mono bg-card border border-border rounded-lg p-3 text-text-primary leading-relaxed focus:outline-none focus:ring-1 focus:ring-primary resize-y"
-                placeholder="Dear {customer}, EMI of Nu. {balance_due_short} ({installments_text}) is due..."
+                placeholder={
+                  activeTemplate?.name === CYCLE_ENDED_TEMPLATE_NAME
+                    ? "Dear {customer}, your {emi_months}-month handset EMI cycle ended on {cycle_end_date}..."
+                    : "Dear {customer}, EMI of Nu. {balance_due_short} ({installments_text}) is due..."
+                }
               />
               <div className="flex flex-col gap-1 mt-2 text-[11px] text-text-secondary">
                 <span>
@@ -607,6 +636,13 @@ export function RemindersPage() {
                               <div>{c.customer}</div>
                               {c.cid && (
                                 <div className="text-[10px] text-text-secondary">CID: {c.cid}</div>
+                              )}
+                              {c.cycle_ended && (
+                                <div className="mt-1">
+                                  <Badge variant="warning" className="text-[9px]">
+                                    Cycle ended
+                                  </Badge>
+                                </div>
                               )}
                             </td>
                             <td className="p-3">

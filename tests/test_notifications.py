@@ -1,7 +1,7 @@
 """Tests for notifications, staff in-app alerts, and customer SMS payment reminders."""
 
 import os
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 import httpx
 import pytest
@@ -133,9 +133,12 @@ async def test_notifications_full_flow():
             resp_templates = await client.get("/api/v1/notifications/templates")
             assert resp_templates.status_code == 200
             templates = resp_templates.json()
-            assert len(templates) == 1
-            assert templates[0]["name"] == "EMI Payment Reminder"
-            assert templates[0]["channel"] == "sms"
+            assert len(templates) == 2
+            assert {t["name"] for t in templates} == {
+                "EMI Payment Reminder",
+                "Cycle-Ended Balance Reminder",
+            }
+            assert all(t["channel"] == "sms" for t in templates)
 
             # 2. Test In-App Notifications
             resp_in_app = await client.get("/api/v1/notifications/in-app")
@@ -228,6 +231,122 @@ async def test_notifications_full_flow():
             )
             assert updated_c2["rendered_message"] == "Reminder for Dechen Dema: Nu. 10,000"
 
+    finally:
+        app.dependency_overrides.pop(get_session, None)
+        app.dependency_overrides.pop(get_current_user, None)
+        app.dependency_overrides.pop(require_not_must_change_password, None)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.drop_all)
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_cycle_ended_customers_get_dedicated_reminder():
+    """A customer whose cycle ended still gets reminded about the unpaid balance."""
+    engine = create_async_engine(TEST_DB_URL, echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+        await conn.run_sync(Base.metadata.create_all)
+
+    async_session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    today = date.today()
+    cycle_end = date(today.year, today.month, 1) - timedelta(days=1)
+    past_month = date(today.year, today.month, 1) - timedelta(days=45)
+    past_month = date(past_month.year, past_month.month, 1)
+
+    async with async_session() as s, s.begin():
+        active = Contract(
+            reference="BT26010001",
+            customer="Tashi Dorji",
+            mobile="17123456",
+            item="Handset",
+            emi_months=12,
+            monthly_deduction=Decimal("1000.00"),
+            sales_amount=Decimal("12000.00"),
+            gst=Decimal("0.00"),
+        )
+        ended = Contract(
+            reference="BT25010099",
+            customer="Sonam",
+            mobile="77987654",
+            item="Handset",
+            emi_months=24,
+            end_date=cycle_end,
+            monthly_deduction=Decimal("2540.00"),
+            sales_amount=Decimal("6160.00"),
+            gst=Decimal("0.00"),
+        )
+        s.add_all([active, ended])
+        await s.flush()
+
+        # Active customer: one unpaid installment.
+        s.add(
+            Installment(
+                contract_id=active.id,
+                due_month=past_month,
+                due_amount=Decimal("3080.00"),
+                received_amount=Decimal("0.00"),
+                status=InstallmentStatus.PENDING,
+            )
+        )
+        # Cycle-ended customer: the uploaded installment is fully paid, but the
+        # last month was never uploaded, so a balance is still outstanding.
+        s.add(
+            Installment(
+                contract_id=ended.id,
+                due_month=past_month,
+                due_amount=Decimal("3080.00"),
+                received_amount=Decimal("3080.00"),
+                status=InstallmentStatus.PAID,
+            )
+        )
+
+    async def override_get_session():
+        async with async_session() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_get_session
+    app.dependency_overrides[get_current_user] = lambda: _mock_admin
+    app.dependency_overrides[require_not_must_change_password] = lambda: _mock_admin
+
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.get("/api/v1/notifications/reminders/candidates")
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["total_eligible"] == 2
+
+            active_cand = next(c for c in data["candidates"] if c["reference"] == "BT26010001")
+            ended_cand = next(c for c in data["candidates"] if c["reference"] == "BT25010099")
+            assert active_cand["cycle_ended"] is False
+            assert ended_cand["cycle_ended"] is True
+            assert ended_cand["balance_due"] == 3080.0
+            assert active_cand["rendered_message"].startswith("Dear Tashi Dorji, EMI of Nu.")
+
+            end_label = f"{cycle_end.day} {cycle_end.strftime('%B')} {cycle_end.year}"
+            assert ended_cand["rendered_message"] == (
+                f"Dear Sonam, your 24-month handset EMI cycle ended on {end_label}. "
+                "However, an outstanding balance of Nu. 3,080.00 remains unpaid. "
+                "Kindly deposit the amount into A/c No. 222797659 and share the payment "
+                "proof at btemi@bt.bt. Thank you."
+            )
+
+            resp_send = await client.post(
+                "/api/v1/notifications/reminders/send",
+                json={"contract_ids": [active_cand["contract_id"], ended_cand["contract_id"]]},
+            )
+            assert resp_send.status_code == 200
+            assert resp_send.json()["sent_count"] == 2
+
+            resp_history = await client.get("/api/v1/notifications/history")
+            history = resp_history.json()["items"]
+            ended_log = next(i for i in history if i["meta"]["reference"] == "BT25010099")
+            assert ended_log["subject"] == "Cycle-Ended Balance Reminder"
+            assert ended_log["body"] == ended_cand["rendered_message"]
+            active_log = next(i for i in history if i["meta"]["reference"] == "BT26010001")
+            assert active_log["subject"] == "EMI Payment Reminder"
     finally:
         app.dependency_overrides.pop(get_session, None)
         app.dependency_overrides.pop(get_current_user, None)

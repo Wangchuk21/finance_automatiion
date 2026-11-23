@@ -77,6 +77,7 @@ class ReminderCandidate(BaseModel):
     months_left: Optional[int] = None
     aging_bucket: str
     alert: str
+    cycle_ended: bool = False
     rendered_message: str
 
 

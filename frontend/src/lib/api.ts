@@ -869,6 +869,7 @@ export interface ReminderCandidate {
   months_left?: number;
   aging_bucket: string;
   alert: string;
+  cycle_ended?: boolean;
   rendered_message: string;
 }
 
