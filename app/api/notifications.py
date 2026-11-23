@@ -101,6 +101,7 @@ async def update_notification_template(
 @router.get("/reminders/candidates", response_model=ReminderPreviewResponse)
 async def get_reminder_candidates(
     aging_bucket: Optional[str] = Query("all", description="all, 0-30, 31-60, 61-90, 91-120, 120+, critical"),
+    cycle_status: Optional[str] = Query("all", description="all, active, ended"),
     region: Optional[str] = Query(None),
     channel: Optional[str] = Query(None, description="all, internal, external"),
     min_balance: float = Query(1.0, ge=0),
@@ -115,6 +116,7 @@ async def get_reminder_candidates(
     return await notification_service.get_reminder_candidates(
         session=session,
         aging_bucket=aging_bucket,
+        cycle_status=cycle_status,
         region=region,
         channel=channel,
         min_balance=min_balance,

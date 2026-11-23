@@ -450,6 +450,7 @@ def _aging_bucket(balance_due: float, monthly: float) -> Tuple[str, str]:
 async def get_reminder_candidates(
     session: AsyncSession,
     aging_bucket: Optional[str] = None,
+    cycle_status: Optional[str] = None,
     region: Optional[str] = None,
     channel: Optional[str] = None,
     min_balance: float = 1.0,
@@ -581,6 +582,15 @@ async def get_reminder_candidates(
                     continue
             elif b_name != aging_bucket:
                 continue
+
+        if cycle_status and cycle_status.lower() != "all":
+            status = cycle_status.lower()
+            if status in ("ended", "cycle_ended", "true", "yes"):
+                if not cycle_ended:
+                    continue
+            elif status in ("active", "ongoing", "false", "no"):
+                if cycle_ended:
+                    continue
 
         # Clean customer name (remove embedded numbers/IDs if in format 'Sonam(9000)')
         clean_name = contract.customer or "Customer"

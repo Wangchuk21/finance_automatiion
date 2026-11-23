@@ -48,6 +48,12 @@ const AGING_BUCKETS = [
   { label: "120+ Days (Critical)", value: "120+" },
 ];
 
+const CYCLE_FILTERS = [
+  { label: "All Customers", value: "all" },
+  { label: "Active EMI Cycle", value: "active" },
+  { label: "Cycle Ended", value: "ended" },
+];
+
 const SMS_TAGS = [
   "customer",
   "balance_due",
@@ -92,6 +98,7 @@ export function RemindersPage() {
 
   // Filter states
   const [selectedBucket, setSelectedBucket] = React.useState("all");
+  const [cycleStatus, setCycleStatus] = React.useState("all");
   const [searchQuery, setSearchQuery] = React.useState("");
   const [regionFilter, setRegionFilter] = React.useState("");
   const [minBalance, setMinBalance] = React.useState<number>(100);
@@ -117,6 +124,7 @@ export function RemindersPage() {
       setLoading(true);
       const data = await notificationsApi.getReminderCandidates({
         aging_bucket: selectedBucket,
+        cycle_status: cycleStatus,
         region: regionFilter || undefined,
         min_balance: minBalance,
         template_id: selectedTemplateId,
@@ -137,7 +145,7 @@ export function RemindersPage() {
     } finally {
       setLoading(false);
     }
-  }, [selectedBucket, regionFilter, minBalance, selectedTemplateId]);
+  }, [selectedBucket, cycleStatus, regionFilter, minBalance, selectedTemplateId]);
 
   // Fetch history
   const loadHistory = React.useCallback(async () => {
@@ -428,6 +436,28 @@ export function RemindersPage() {
                       )}
                     >
                       {b.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Cycle Status Selector */}
+              <div>
+                <Label className="text-xs text-text-secondary mb-1.5 block">EMI Cycle Status</Label>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {CYCLE_FILTERS.map((f) => (
+                    <button
+                      key={f.value}
+                      type="button"
+                      onClick={() => setCycleStatus(f.value)}
+                      className={cn(
+                        "px-3 py-1.5 rounded-md text-xs font-medium transition-colors border",
+                        cycleStatus === f.value
+                          ? "bg-primary text-primary-foreground border-primary shadow-sm"
+                          : "bg-surface border-border text-text-secondary hover:text-text-primary hover:bg-neutral-light/50"
+                      )}
+                    >
+                      {f.label}
                     </button>
                   ))}
                 </div>

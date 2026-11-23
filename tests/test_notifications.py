@@ -333,6 +333,19 @@ async def test_cycle_ended_customers_get_dedicated_reminder():
                 "proof at btemi@bt.bt. Thank you."
             )
 
+            # Cycle status filter works like the aging bucket filter.
+            resp_ended = await client.get(
+                "/api/v1/notifications/reminders/candidates?cycle_status=ended"
+            )
+            assert resp_ended.json()["total_eligible"] == 1
+            assert resp_ended.json()["candidates"][0]["reference"] == "BT25010099"
+
+            resp_active = await client.get(
+                "/api/v1/notifications/reminders/candidates?cycle_status=active"
+            )
+            assert resp_active.json()["total_eligible"] == 1
+            assert resp_active.json()["candidates"][0]["reference"] == "BT26010001"
+
             resp_send = await client.post(
                 "/api/v1/notifications/reminders/send",
                 json={"contract_ids": [active_cand["contract_id"], ended_cand["contract_id"]]},

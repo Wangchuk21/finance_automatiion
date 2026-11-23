@@ -943,6 +943,7 @@ export const notificationsApi = {
 
   async getReminderCandidates(params?: {
     aging_bucket?: string;
+    cycle_status?: string;
     region?: string;
     channel?: string;
     min_balance?: number;
@@ -951,6 +952,7 @@ export const notificationsApi = {
   }): Promise<ReminderPreviewResponse> {
     const qs = new URLSearchParams();
     if (params?.aging_bucket) qs.set("aging_bucket", params.aging_bucket);
+    if (params?.cycle_status) qs.set("cycle_status", params.cycle_status);
     if (params?.region) qs.set("region", params.region);
     if (params?.channel) qs.set("channel", params.channel);
     if (params?.min_balance !== undefined) qs.set("min_balance", params.min_balance.toString());
