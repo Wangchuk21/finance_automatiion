@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import (
+    allowed_domains_for_role,
     clear_auth_cookies,
     create_access_token,
     create_refresh_token,
@@ -109,6 +110,7 @@ class MeResponse(BaseModel):
     email: str
     full_name: Optional[str]
     role: str
+    allowed_domains: list[str]
     is_active: bool
     must_change_password: bool
     password_changed_at: Optional[datetime]
@@ -147,6 +149,7 @@ def _user_to_dict(user: User) -> dict:
         "email": user.email,
         "full_name": user.full_name,
         "role": user.role,
+        "allowed_domains": allowed_domains_for_role(user.role),
         "is_active": user.is_active,
         "must_change_password": user.must_change_password,
         "last_login": user.last_login.isoformat() if user.last_login else None,
@@ -394,6 +397,7 @@ async def get_me(user: User = Depends(get_current_user)):
         email=user.email,
         full_name=user.full_name,
         role=user.role,
+        allowed_domains=allowed_domains_for_role(user.role),
         is_active=user.is_active,
         must_change_password=user.must_change_password,
         password_changed_at=user.password_changed_at,

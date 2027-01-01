@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useDropzone } from "react-dropzone";
-import { Upload, X, CheckCircle, AlertCircle, Loader2, FileSpreadsheet, UserPlus, CreditCard, Check } from "lucide-react";
+import { Upload, X, CheckCircle, AlertCircle, Loader2, FileSpreadsheet, UserPlus, CreditCard, Check, TrendingUp, Package } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -10,7 +10,16 @@ import { Stepper, type StepperStep } from "@/components/ui/stepper";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { dashboardApi, formatError, type UploadRowData } from "@/lib/api";
+import { useDomain } from "@/context/DomainContext";
+import {
+  dashboardApi,
+  formatError,
+  salesUploadsApi,
+  stockUploadsApi,
+  type SalesStockUploadApi,
+  type SalesStockUploadTotals,
+  type UploadRowData,
+} from "@/lib/api";
 
 interface ValidationIssue {
   severity: "error" | "warning" | "info";
@@ -35,10 +44,12 @@ interface MonthlyBreakdown {
 }
 
 interface UploadPreview {
-  id?: number;
-  contracts_count: number;
+  id?: number | null;
+  contracts_count?: number;
   validation_report: ValidationReport;
-  monthly_breakdown: MonthlyBreakdown;
+  monthly_breakdown?: MonthlyBreakdown;
+  rows_count?: number;
+  totals?: SalesStockUploadTotals;
 }
 
 const uploadSteps: StepperStep[] = [
@@ -48,7 +59,7 @@ const uploadSteps: StepperStep[] = [
   { id: "confirm", label: "Confirm", status: "pending" },
 ];
 
-type UploadTypeKey = "full" | "customer" | "payment";
+type UploadTypeKey = "full" | "customer" | "payment" | "sales" | "stock";
 
 const MAX_UPLOAD_MB = 50;
 
@@ -107,9 +118,34 @@ const UPLOAD_TYPES: Record<
     endpoint: "/api/v1/uploads/payments",
     color: "text-warning",
   },
+  sales: {
+    label: "BTL Sales Report",
+    description: "Local BTL sales line items",
+    icon: <TrendingUp className="h-5 w-5" />,
+    endpoint: "/api/v1/uploads/sales",
+    color: "text-primary",
+  },
+  stock: {
+    label: "Stock Balance Report",
+    description: "Local stock balances and movements",
+    icon: <Package className="h-5 w-5" />,
+    endpoint: "/api/v1/uploads/stock",
+    color: "text-success",
+  },
 };
 
+function salesStockApi(uploadType: UploadTypeKey): SalesStockUploadApi | null {
+  if (uploadType === "sales") return salesUploadsApi;
+  if (uploadType === "stock") return stockUploadsApi;
+  return null;
+}
+
+function isSalesStockUpload(upload: UploadRowData): boolean {
+  return upload.upload_type === "sales" || upload.upload_type === "stock";
+}
+
 export function UploadPage() {
+  const { domain } = useDomain();
   const [currentStep, setCurrentStep] = React.useState(0);
   const [file, setFile] = React.useState<File | null>(null);
   const [uploadId, setUploadId] = React.useState<number | null>(null);
@@ -121,7 +157,11 @@ export function UploadPage() {
     const today = new Date();
     return today.toISOString().slice(0, 10); // YYYY-MM-DD
   });
-  const [uploadType, setUploadType] = React.useState<UploadTypeKey>("customer");
+  const [uploadType, setUploadType] = React.useState<UploadTypeKey>(() =>
+    domain === "sales_stock" ? "sales" : "customer"
+  );
+  const [sheetName, setSheetName] = React.useState("");
+  const [headerRow, setHeaderRow] = React.useState("");
   const [recentUploads, setRecentUploads] = React.useState<UploadRowData[]>([]);
   const [recentUploadsLoading, setRecentUploadsLoading] = React.useState(true);
   const [recentUploadsError, setRecentUploadsError] = React.useState<string | null>(null);
@@ -143,11 +183,29 @@ export function UploadPage() {
     void loadRecentUploads();
   }, [loadRecentUploads]);
 
+  const handleUploadTypeChange = (key: UploadTypeKey) => {
+    setUploadType(key);
+    setFile(null);
+    setPreview(null);
+    setUploadId(null);
+    setCurrentStep(0);
+    setTotpCode("");
+  };
+
+  const uploadTypeKeys: UploadTypeKey[] =
+    domain === "emi" ? ["full", "customer", "payment"] : ["sales", "stock"];
+  const visibleUploads = recentUploads.filter((upload) =>
+    domain === "emi" ? !isSalesStockUpload(upload) : isSalesStockUpload(upload)
+  );
+
   const onDrop = React.useCallback((acceptedFiles: File[]) => {
     if (acceptedFiles.length > 0) {
       const f = acceptedFiles[0];
-      if (f.name.endsWith(".xlsx") || f.name.endsWith(".xls")) {
+      const lowerName = f.name.toLowerCase();
+      if (lowerName.endsWith(".xlsx") || lowerName.endsWith(".xls")) {
         setFile(f);
+        setPreview(null);
+        setUploadId(null);
       } else {
         alert("Please select an Excel file (.xlsx or .xls)");
       }
@@ -175,35 +233,60 @@ export function UploadPage() {
 
   const handleUpload = async () => {
     if (!file) return;
+    setPreview(null);
+    setUploadId(null);
     setIsUploading(true);
     try {
-      const formData = new FormData();
-      formData.append("file", file);
-      formData.append("as_of_date", asOfDate);
+      const newApi = salesStockApi(uploadType);
+      let data: any;
+      let isJson = true;
 
-      const response = await fetch(UPLOAD_TYPES[uploadType].endpoint, {
-        method: "POST",
-        body: formData,
-      });
-
-      const { data, isJson } = await readApiResponse(response);
-      if (response.ok && isJson) {
-        const id = data.id ?? data.preview?.id;
-        setUploadId(id);
-        setPreview({
-          id,
-          ...data.preview,
-        });
-        setCurrentStep(1); // Go to validate step
-      } else if (response.ok) {
-        alert("Upload succeeded but the server returned an unexpected response. Please refresh and check the upload list.");
-      } else {
-        alert(
-          isJson && data?.detail
-            ? formatError(data.detail)
-            : httpErrorMessage(response, "Upload")
+      if (newApi) {
+        const parsedHeader = Number(headerRow);
+        data = await newApi.upload(
+          file,
+          asOfDate,
+          sheetName.trim() || undefined,
+          Number.isInteger(parsedHeader) && parsedHeader > 0 ? parsedHeader : undefined
         );
+      } else {
+        const formData = new FormData();
+        formData.append("file", file);
+        formData.append("as_of_date", asOfDate);
+
+        const response = await fetch(UPLOAD_TYPES[uploadType].endpoint, {
+          method: "POST",
+          body: formData,
+        });
+
+        const result = await readApiResponse(response);
+        data = result.data;
+        isJson = result.isJson;
+        if (!response.ok) {
+          alert(
+            isJson && data?.detail
+              ? formatError(data.detail)
+              : httpErrorMessage(response, "Upload")
+          );
+          return;
+        }
+        if (!isJson) {
+          alert("Upload succeeded but the server returned an unexpected response. Please refresh and check the upload list.");
+          return;
+        }
       }
+
+      const id = data.id ?? data.preview?.id;
+      const rawPreview = (data.preview ?? {}) as UploadPreview;
+      setUploadId(id);
+      setPreview({
+        ...rawPreview,
+        id: rawPreview.id ?? id,
+        // Sales/stock previews report `rows_count` instead of `contracts_count`.
+        contracts_count: rawPreview.contracts_count ?? rawPreview.rows_count ?? 0,
+        monthly_breakdown: rawPreview.monthly_breakdown ?? {},
+      });
+      setCurrentStep(1); // Go to validate step
     } catch (error) {
       alert(error instanceof Error ? error.message : "Upload failed. Please try again.");
     } finally {
@@ -219,14 +302,32 @@ export function UploadPage() {
     }
     setIsConfirming(true);
     try {
-      const response = await fetch(`${UPLOAD_TYPES[uploadType].endpoint}/${targetId}/confirm`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ totp_code: totpCode, code: totpCode }),
-      });
+      const newApi = salesStockApi(uploadType);
+      let confirmed = false;
 
-      const { data, isJson } = await readApiResponse(response);
-      if (response.ok) {
+      if (newApi) {
+        await newApi.confirm(targetId, totpCode);
+        confirmed = true;
+      } else {
+        const response = await fetch(`${UPLOAD_TYPES[uploadType].endpoint}/${targetId}/confirm`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ totp_code: totpCode, code: totpCode }),
+        });
+
+        const { data, isJson } = await readApiResponse(response);
+        if (response.ok) {
+          confirmed = true;
+        } else {
+          alert(
+            isJson && data?.detail
+              ? formatError(data.detail)
+              : httpErrorMessage(response, "Confirmation")
+          );
+        }
+      }
+
+      if (confirmed) {
         alert("Upload confirmed successfully!");
         setCurrentStep(0);
         setFile(null);
@@ -234,12 +335,6 @@ export function UploadPage() {
         setUploadId(null);
         setTotpCode("");
         void loadRecentUploads();
-      } else {
-        alert(
-          isJson && data?.detail
-            ? formatError(data.detail)
-            : httpErrorMessage(response, "Confirmation")
-        );
       }
     } catch (error) {
       alert(error instanceof Error ? error.message : "Confirmation failed. Please try again.");
@@ -249,15 +344,17 @@ export function UploadPage() {
   };
 
   const renderStepContent = () => {
+    const isSalesStock = uploadType === "sales" || uploadType === "stock";
+    const countLabel = isSalesStock ? "Rows" : "Contracts";
     switch (currentStep) {
       case 0:
-        return <UploadStep onDrop={onDrop} getRootProps={getRootProps} getInputProps={getInputProps} isDragActive={isDragActive} file={file} setFile={setFile} asOfDate={asOfDate} setAsOfDate={setAsOfDate} onUpload={handleUpload} isUploading={isUploading} uploadType={uploadType} setUploadType={setUploadType} />;
+        return <UploadStep onDrop={onDrop} getRootProps={getRootProps} getInputProps={getInputProps} isDragActive={isDragActive} file={file} setFile={(next: File | null) => { setFile(next); setPreview(null); setUploadId(null); }} asOfDate={asOfDate} setAsOfDate={setAsOfDate} sheetName={sheetName} setSheetName={setSheetName} headerRow={headerRow} setHeaderRow={setHeaderRow} onUpload={handleUpload} isUploading={isUploading} uploadType={uploadType} setUploadType={handleUploadTypeChange} domain={domain} uploadTypes={uploadTypeKeys} />;
       case 1:
-        return <ValidateStep preview={preview} onNext={() => setCurrentStep(2)} onBack={() => setCurrentStep(0)} />;
+        return <ValidateStep preview={preview} countLabel={countLabel} onNext={() => setCurrentStep(2)} onBack={() => { setCurrentStep(0); setPreview(null); setUploadId(null); }} />;
       case 2:
-        return <PreviewStep preview={preview} onNext={() => setCurrentStep(3)} onBack={() => setCurrentStep(1)} />;
+        return <PreviewStep preview={preview} countLabel={countLabel} onNext={() => setCurrentStep(3)} onBack={() => setCurrentStep(1)} />;
       case 3:
-        return <ConfirmStep preview={preview} totpCode={totpCode} setTotpCode={setTotpCode} onConfirm={handleConfirm} isConfirming={isConfirming} onBack={() => setCurrentStep(2)} />;
+        return <ConfirmStep preview={preview} countLabel={countLabel} totpCode={totpCode} setTotpCode={setTotpCode} onConfirm={handleConfirm} isConfirming={isConfirming} onBack={() => setCurrentStep(2)} />;
       default:
         return null;
     }
@@ -265,10 +362,16 @@ export function UploadPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-semibold text-text-primary">Upload EMI Data</h1>
-          <p className="text-text-secondary mt-1">4-step process: Choose → Validate → Preview → Confirm</p>
+          <h1 className="text-2xl font-semibold text-text-primary">
+            {domain === "emi" ? "Upload EMI Data" : "Upload Sales & Stock Data"}
+          </h1>
+          <p className="text-text-secondary mt-1">
+            {domain === "emi"
+              ? "Choose → Validate → Preview → Confirm"
+              : "Upload sales or stock data: Choose → Validate → Preview → Confirm"}
+          </p>
         </div>
       </div>
 
@@ -291,9 +394,13 @@ export function UploadPage() {
             <p className="text-sm text-text-secondary text-center py-4">No uploads yet</p>
           ) : (
             <div className="space-y-3">
-              {recentUploads.map((upload) => (
-                <UploadRow key={upload.id} upload={upload} />
-              ))}
+              {visibleUploads.length === 0 ? (
+                <p className="text-sm text-text-secondary text-center py-4">No uploads in this mode yet</p>
+              ) : (
+                visibleUploads.map((upload) => (
+                  <UploadRow key={upload.id} upload={upload} onRolledBack={() => void loadRecentUploads()} />
+                ))
+              )}
             </div>
           )}
         </CardContent>
@@ -302,12 +409,14 @@ export function UploadPage() {
   );
 }
 
-function UploadRow({ upload }: { upload: UploadRowData }) {
+function UploadRow({ upload, onRolledBack }: { upload: UploadRowData; onRolledBack?: () => void }) {
   const statusVariants: Record<string, "success" | "warning" | "neutral"> = {
     confirmed: "success",
     pending: "warning",
     rolled_back: "neutral",
   };
+  const isSalesStock = isSalesStockUpload(upload);
+  const countLabel = isSalesStock ? `${upload.rows ?? 0} rows` : `${upload.contracts} contracts`;
 
   return (
     <div className="flex items-center justify-between p-3 rounded-lg bg-neutral-light/50 border border-border">
@@ -317,12 +426,55 @@ function UploadRow({ upload }: { upload: UploadRowData }) {
         </div>
         <div>
           <p className="font-medium text-text-primary">{upload.file_name}</p>
-          <p className="text-sm text-text-secondary">{upload.date} • {upload.contracts} contracts</p>
+          <p className="text-sm text-text-secondary">{upload.date} • {countLabel}</p>
         </div>
       </div>
-      <Badge variant={statusVariants[upload.status] || "neutral"}>
-        {upload.status}
-      </Badge>
+      <div className="flex items-center gap-2">
+        <Badge variant={statusVariants[upload.status] || "neutral"}>
+          {upload.status}
+        </Badge>
+        {isSalesStock && upload.status === "confirmed" && (
+          <RollbackButton upload={upload} onRolledBack={onRolledBack} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function RollbackButton({ upload, onRolledBack }: { upload: UploadRowData; onRolledBack?: () => void }) {
+  const [code, setCode] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+
+  const rollback = async () => {
+    if (!code.trim()) {
+      alert("Enter the confirmation code to rollback this upload.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const api = upload.upload_type === "sales" ? salesUploadsApi : stockUploadsApi;
+      await api.rollback(upload.id, code.trim());
+      setCode("");
+      onRolledBack?.();
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Rollback failed. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex items-center gap-1">
+      <Input
+        aria-label="Rollback confirmation code"
+        placeholder="Code"
+        value={code}
+        onChange={(event) => setCode(event.target.value)}
+        className="h-8 w-24"
+      />
+      <Button variant="outline" size="sm" disabled={busy} onClick={() => void rollback()}>
+        {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : "Rollback"}
+      </Button>
     </div>
   );
 }
@@ -335,54 +487,70 @@ function UploadStep({
   setFile,
   asOfDate,
   setAsOfDate,
+  sheetName,
+  setSheetName,
+  headerRow,
+  setHeaderRow,
   onUpload,
   isUploading,
   uploadType,
   setUploadType,
+  domain,
+  uploadTypes,
 }: any) {
   return (
     <div className="p-6 space-y-6">
-      <Card className="border-primary/50 bg-primary/5">
-        <CardContent className="p-4">
-          <div className="flex items-start gap-3">
-            <div className="flex-shrink-0 w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center">
-              <span className="text-sm font-bold text-primary">!</span>
+      {domain === "emi" ? (
+        <Card className="border-primary/50 bg-primary/5">
+          <CardContent className="p-4">
+            <div className="flex items-start gap-3">
+              <div className="flex-shrink-0 w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center">
+                <span className="text-sm font-bold text-primary">!</span>
+              </div>
+              <div className="flex-1 min-w-0">
+                <h4 className="font-medium text-text-primary mb-2">Recommended Upload Order</h4>
+                <ol className="space-y-1 text-sm text-text-secondary list-decimal list-inside">
+                  <li>
+                    <strong>Step 1:</strong>{" "}
+                    <span className="text-success">Customer Upload</span> — Upload
+                    &quot;Customer or sales Details.xlsx&quot; first (creates contract master data)
+                  </li>
+                  <li>
+                    <strong>Step 2:</strong>{" "}
+                    <span className="text-warning">Payment Upload</span> — Upload
+                    &quot;Salary_Slip_Oct.xlsx&quot; (employee EMI payments)
+                  </li>
+                  <li>
+                    <strong>Step 3:</strong>{" "}
+                    <span className="text-warning">Payment Upload</span> — Upload
+                    &quot;Payment.xlsx&quot; (external customer EMI payments)
+                  </li>
+                </ol>
+                <p className="text-xs text-text-secondary mt-2">
+                  <em>Note: Payment uploads require contracts to exist from Step 1.</em>
+                </p>
+              </div>
             </div>
-            <div className="flex-1 min-w-0">
-              <h4 className="font-medium text-text-primary mb-2">Recommended Upload Order</h4>
-              <ol className="space-y-1 text-sm text-text-secondary list-decimal list-inside">
-                <li>
-                  <strong>Step 1:</strong>{" "}
-                  <span className="text-success">Customer Upload</span> — Upload
-                  &quot;Customer or sales Details.xlsx&quot; first (creates contract master data)
-                </li>
-                <li>
-                  <strong>Step 2:</strong>{" "}
-                  <span className="text-warning">Payment Upload</span> — Upload
-                  &quot;Salary_Slip_Oct.xlsx&quot; (employee EMI payments)
-                </li>
-                <li>
-                  <strong>Step 3:</strong>{" "}
-                  <span className="text-warning">Payment Upload</span> — Upload
-                  &quot;Payment.xlsx&quot; (external customer EMI payments)
-                </li>
-              </ol>
-              <p className="text-xs text-text-secondary mt-2">
-                <em>
-                  Note: Payment uploads require contracts to exist from Step 1. Select
-                  &quot;Customer Upload&quot; type for customer data, &quot;Payment
-                  Upload&quot; for payment files.
-                </em>
-              </p>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
+          </CardContent>
+        </Card>
+      ) : (
+        <Card className="border-primary/50 bg-primary/5">
+          <CardContent className="p-4">
+            <h4 className="font-medium text-text-primary mb-2">Sales &amp; Stock snapshots</h4>
+            <p className="text-sm text-text-secondary">
+              Upload <span className="text-primary">BTL Sales Report</span> and{" "}
+              <span className="text-success">Stock Balance Report</span> independently.
+              Sales line items and stock balances stay in separate tables; use the Reports
+              page to group by brand, region, or item.
+            </p>
+          </CardContent>
+        </Card>
+      )}
 
       <div className="mb-4">
         <Label className="block mb-2">Upload Type</Label>
-        <div className="grid grid-cols-3 gap-3">
-          {(["full", "customer", "payment"] as UploadTypeKey[]).map((key) => {
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-5">
+          {uploadTypes.map((key: UploadTypeKey) => {
             const type = UPLOAD_TYPES[key];
             return (
               <button
@@ -464,15 +632,19 @@ function UploadStep({
                 <p className="text-sm text-text-secondary mt-1">The date this data represents</p>
               </div>
 
-              <div>
-                <Label htmlFor="sheet_name">Sheet Name (optional)</Label>
-                <Input id="sheet_name" placeholder="Leave blank for first sheet" />
-              </div>
+              {domain === "sales_stock" && (
+                <>
+                  <div>
+                    <Label htmlFor="sheet_name">Sheet Name (optional)</Label>
+                    <Input id="sheet_name" placeholder="Leave blank for first sheet" value={sheetName} onChange={(e) => setSheetName(e.target.value)} />
+                  </div>
 
-              <div>
-                <Label htmlFor="header_row">Header Row (optional)</Label>
-                <Input id="header_row" type="number" placeholder="Auto-detect" min="1" />
-              </div>
+                  <div>
+                    <Label htmlFor="header_row">Header Row (optional)</Label>
+                    <Input id="header_row" type="number" placeholder="Auto-detect" min="1" value={headerRow} onChange={(e) => setHeaderRow(e.target.value)} />
+                  </div>
+                </>
+              )}
             </CardContent>
           </Card>
 
@@ -486,7 +658,7 @@ function UploadStep({
   );
 }
 
-function ValidateStep({ preview, onNext, onBack }: any) {
+function ValidateStep({ preview, countLabel = "Contracts", onNext, onBack }: any) {
   const report = preview?.validation_report;
   if (!report) return <div>Loading...</div>;
 
@@ -520,7 +692,7 @@ function ValidateStep({ preview, onNext, onBack }: any) {
         <Card>
           <CardContent className="p-4 text-center">
             <p className="text-2xl font-bold text-text-primary">{preview.contracts_count}</p>
-            <p className="text-sm text-text-secondary">Contracts</p>
+            <p className="text-sm text-text-secondary">{countLabel}</p>
           </CardContent>
         </Card>
       </div>
@@ -581,13 +753,26 @@ function ValidationIssuesList({ issues }: { issues: ValidationIssue[] }) {
   );
 }
 
-function PreviewStep({ preview, onNext, onBack }: any) {
+function PreviewStep({ preview, countLabel = "Contracts", onNext, onBack }: any) {
   if (!preview) return <div>Loading...</div>;
 
   const breakdown = (preview.monthly_breakdown || {}) as Record<string, { due?: number; received?: number }>;
   const months = Object.keys(breakdown);
   const totalDue = Object.values(breakdown).reduce((sum, item) => sum + (Number(item?.due) || 0), 0);
   const totalReceived = Object.values(breakdown).reduce((sum, item) => sum + (Number(item?.received) || 0), 0);
+
+  const totals = preview.totals as SalesStockUploadTotals | undefined;
+  const grouped = totals
+    ? (totals.by_item_group ?? totals.by_payment_type ?? totals.by_material_group ?? totals.by_warehouse ?? {})
+    : {};
+  const groupLabel = totals?.by_item_group
+    ? "Item Group"
+    : totals?.by_payment_type
+      ? "Payment Type"
+      : totals?.by_material_group
+        ? "Material Group"
+        : "Warehouse";
+  const isAmount = totals?.total_amount !== undefined;
 
   return (
     <div className="p-6 space-y-6">
@@ -596,66 +781,131 @@ function PreviewStep({ preview, onNext, onBack }: any) {
         <p className="text-text-secondary">Review the changes before confirming</p>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card>
-          <CardContent className="p-4 text-center">
-            <p className="text-2xl font-bold text-text-primary">{preview.contracts_count}</p>
-            <p className="text-sm text-text-secondary">Contracts</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-4 text-center">
-            <p className="text-2xl font-bold text-primary">{months.length}</p>
-            <p className="text-sm text-text-secondary">Months</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-4 text-center">
-            <p className="text-2xl font-bold text-success">Nu. {formatNumber(totalDue)}</p>
-            <p className="text-sm text-text-secondary">Total Due</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-4 text-center">
-            <p className="text-2xl font-bold text-warning">Nu. {formatNumber(totalReceived)}</p>
-            <p className="text-sm text-text-secondary">Total Received</p>
-          </CardContent>
-        </Card>
-      </div>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Monthly Breakdown</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-border">
-                  <th className="text-left p-3 font-medium text-text-secondary">Month</th>
-                  <th className="text-right p-3 font-medium text-text-secondary tabular-nums">Due</th>
-                  <th className="text-right p-3 font-medium text-text-secondary tabular-nums">Received</th>
-                  <th className="text-right p-3 font-medium text-text-secondary tabular-nums">Outstanding</th>
-                </tr>
-              </thead>
-              <tbody>
-                {Object.entries(breakdown).map(([month, data]) => {
-                  const due = Number(data?.due) || 0;
-                  const received = Number(data?.received) || 0;
-                  return (
-                    <tr key={month} className="border-b border-border/50 hover:bg-neutral-light/50">
-                      <td className="p-3 font-medium">{month}</td>
-                      <td className="p-3 text-right tabular-nums">Nu. {formatNumber(due)}</td>
-                      <td className="p-3 text-right tabular-nums">Nu. {formatNumber(received)}</td>
-                      <td className="p-3 text-right tabular-nums text-critical">Nu. {formatNumber(due - received)}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+      {totals ? (
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <Card>
+              <CardContent className="p-4 text-center">
+                <p className="text-2xl font-bold text-text-primary">{preview.rows_count ?? preview.contracts_count ?? 0}</p>
+                <p className="text-sm text-text-secondary">{countLabel}</p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-4 text-center">
+                <p className="text-2xl font-bold text-success">Nu. {formatNumber(totals.total_amount ?? totals.total_balance_value ?? 0)}</p>
+                <p className="text-sm text-text-secondary">{isAmount ? "Total Amount" : "Stock Value"}</p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-4 text-center">
+                <p className="text-2xl font-bold text-primary">
+                  {totals.total_qty !== undefined
+                    ? formatNumber(totals.total_qty)
+                    : Object.keys(totals.by_warehouse ?? {}).length}
+                </p>
+                <p className="text-sm text-text-secondary">{totals.total_qty !== undefined ? "Qty" : "Warehouses"}</p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-4 text-center">
+                <p className="text-sm font-medium text-text-primary mt-2">
+                  {totals.from_date || totals.to_date ? `${totals.from_date || "—"} → ${totals.to_date || "—"}` : "—"}
+                </p>
+                <p className="text-sm text-text-secondary">Period</p>
+              </CardContent>
+            </Card>
           </div>
-        </CardContent>
-      </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Breakdown by {groupLabel}</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="overflow-x-auto max-h-80">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-border">
+                      <th className="text-left p-3 font-medium text-text-secondary">{groupLabel}</th>
+                      <th className="text-right p-3 font-medium text-text-secondary tabular-nums">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {Object.entries(grouped).map(([name, amount]) => (
+                      <tr key={name} className="border-b border-border/50 hover:bg-neutral-light/50">
+                        <td className="p-3 font-medium">{name}</td>
+                        <td className="p-3 text-right tabular-nums">Nu. {formatNumber(Number(amount) || 0)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </CardContent>
+          </Card>
+        </>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <Card>
+              <CardContent className="p-4 text-center">
+                <p className="text-2xl font-bold text-text-primary">{preview.contracts_count}</p>
+                <p className="text-sm text-text-secondary">Contracts</p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-4 text-center">
+                <p className="text-2xl font-bold text-primary">{months.length}</p>
+                <p className="text-sm text-text-secondary">Months</p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-4 text-center">
+                <p className="text-2xl font-bold text-success">Nu. {formatNumber(totalDue)}</p>
+                <p className="text-sm text-text-secondary">Total Due</p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-4 text-center">
+                <p className="text-2xl font-bold text-warning">Nu. {formatNumber(totalReceived)}</p>
+                <p className="text-sm text-text-secondary">Total Received</p>
+              </CardContent>
+            </Card>
+          </div>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Monthly Breakdown</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-border">
+                      <th className="text-left p-3 font-medium text-text-secondary">Month</th>
+                      <th className="text-right p-3 font-medium text-text-secondary tabular-nums">Due</th>
+                      <th className="text-right p-3 font-medium text-text-secondary tabular-nums">Received</th>
+                      <th className="text-right p-3 font-medium text-text-secondary tabular-nums">Outstanding</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {Object.entries(breakdown).map(([month, data]) => {
+                      const due = Number(data?.due) || 0;
+                      const received = Number(data?.received) || 0;
+                      return (
+                        <tr key={month} className="border-b border-border/50 hover:bg-neutral-light/50">
+                          <td className="p-3 font-medium">{month}</td>
+                          <td className="p-3 text-right tabular-nums">Nu. {formatNumber(due)}</td>
+                          <td className="p-3 text-right tabular-nums">Nu. {formatNumber(received)}</td>
+                          <td className="p-3 text-right tabular-nums text-critical">Nu. {formatNumber(due - received)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </CardContent>
+          </Card>
+        </>
+      )}
 
       <div className="flex justify-end gap-3">
         <Button variant="outline" onClick={onBack}>Back</Button>
@@ -665,7 +915,7 @@ function PreviewStep({ preview, onNext, onBack }: any) {
   );
 }
 
-function ConfirmStep({ preview, totpCode, setTotpCode, onConfirm, isConfirming, onBack }: any) {
+function ConfirmStep({ preview, countLabel = "Contracts", totpCode, setTotpCode, onConfirm, isConfirming, onBack }: any) {
   return (
     <div className="p-6 space-y-6">
       <div className="border-l-4 border-critical bg-critical-light/50 p-4 rounded-r-card">
@@ -673,7 +923,9 @@ function ConfirmStep({ preview, totpCode, setTotpCode, onConfirm, isConfirming, 
           <AlertCircle className="h-5 w-5" /> Final Confirmation Required
         </h2>
         <p className="text-sm text-text-secondary mt-1">
-          This action will update {preview.contracts_count} contracts in the database.
+          {countLabel === "Rows"
+            ? `This action will save ${preview.contracts_count} rows in the database.`
+            : `This action will update ${preview.contracts_count} contracts in the database.`}
           Please enter your authenticator code to proceed.
         </p>
       </div>

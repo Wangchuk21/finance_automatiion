@@ -147,6 +147,61 @@ def require_not_must_change_password(user: User = Depends(get_current_user)) -> 
     return user
 
 
+# ---------------------------------------------------------------------------
+# Workspace / domain access by role
+# ---------------------------------------------------------------------------
+
+EMI_ROLES: frozenset[str] = frozenset({
+    UserRole.ADMIN.value,
+    UserRole.FINANCE_UPLOADER.value,
+    UserRole.VIEWER.value,
+    UserRole.FINANCE_DUE.value,
+})
+
+SALES_STOCK_ROLES: frozenset[str] = frozenset({
+    UserRole.ADMIN.value,
+    UserRole.SALES_STOCK.value,
+})
+
+# Roles allowed to see unmasked sensitive values within their own workspace.
+FULL_PII_ROLES: frozenset[str] = (
+    EMI_ROLES - {UserRole.VIEWER.value}
+) | SALES_STOCK_ROLES
+
+DOMAIN_ROLES: dict[str, frozenset[str]] = {
+    "emi": EMI_ROLES,
+    "sales_stock": SALES_STOCK_ROLES,
+}
+
+DOMAIN_LABELS: dict[str, str] = {
+    "emi": "EMI / Finance Dues",
+    "sales_stock": "Sales & Stock",
+}
+
+
+def allowed_domains_for_role(role: str) -> list[str]:
+    """Return the workspaces accessible to a role, in default order."""
+    return [domain for domain, roles in DOMAIN_ROLES.items() if role in roles]
+
+
+def require_domain(domain: str):
+    """Dependency that restricts a router to one system/workspace."""
+    allowed = DOMAIN_ROLES[domain]
+    label = DOMAIN_LABELS[domain]
+
+    async def _check_domain(
+        user: User = Depends(require_not_must_change_password),
+    ) -> User:
+        if user.role not in allowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"This account does not have access to the {label} system",
+            )
+        return user
+
+    return _check_domain
+
+
 async def verify_refresh_token(
     request: Request,
     session: AsyncSession,
@@ -241,7 +296,7 @@ async def refresh_access_token(
 
     # Create new token pair (rotate refresh token)
     access_token = create_access_token(
-        user.id, user.username, user.role.value, user.token_version
+        user.id, user.username, user.role, user.token_version
     )
     refresh_token = create_refresh_token(
         user.id, user.username, user.token_version
@@ -255,7 +310,7 @@ async def refresh_access_token(
             "username": user.username,
             "email": user.email,
             "full_name": user.full_name,
-            "role": user.role.value,
+            "role": user.role,
             "must_change_password": user.must_change_password,
         }
     }

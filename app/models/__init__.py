@@ -8,6 +8,7 @@ from typing import Optional, List
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
@@ -398,6 +399,8 @@ class UserRole(str, enum.Enum):
     ADMIN = "admin"
     FINANCE_UPLOADER = "finance_uploader"
     VIEWER = "viewer"
+    FINANCE_DUE = "finance_due"
+    SALES_STOCK = "sales_stock"
 
 
 class User(Base):
@@ -452,24 +455,10 @@ class User(Base):
 
     __table_args__ = (
         Index("ix_users_email_active", "email", "is_active"),
-        CheckConstraint("role IN ('admin', 'finance_uploader', 'viewer')", name="ck_users_role"),
-    )
-
-    # Timestamps
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
-    )
-    last_login: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-
-    # Relationships
-    uploads: Mapped[list["Upload"]] = relationship("Upload", back_populates="uploader")
-    closures: Mapped[list["ContractClosure"]] = relationship("ContractClosure", back_populates="closer")
-
-    __table_args__ = (
-        Index("ix_users_email_active", "email", "is_active"),
+        CheckConstraint(
+            "role IN ('admin', 'finance_uploader', 'viewer', 'finance_due', 'sales_stock')",
+            name="ck_users_role",
+        ),
     )
 
     def __repr__(self) -> str:
@@ -524,3 +513,115 @@ class AuditLog(Base):
 
     def __repr__(self) -> str:
         return f"<AuditLog(action='{self.action}', entity={self.entity_type}:{self.entity_id})>"
+
+
+class SalesTransaction(Base):
+    """Line item from a BTL sales report upload."""
+
+    __tablename__ = "sales_transactions"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    upload_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("uploads.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    row_number: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+    item_code: Mapped[Optional[str]] = mapped_column(String(50), nullable=True, index=True)
+    item_name: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    item_group: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    item_sub_group: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    uom: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+
+    collection_from: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    reference: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
+    cost_center: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    warehouse: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    sales_order_type: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    customer_group: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    payment_type: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    credit_sale: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    emi_months: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    customer_type: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    customer: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    customer_name: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    cid: Mapped[Optional[str]] = mapped_column(String(50), nullable=True, index=True)
+    bank_account_no: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    mobile: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    serial_no: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    sim_type: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    business_activity: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    posting_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True, index=True)
+
+    region_override: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_by: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+
+    rate: Mapped[Optional[Decimal]] = mapped_column(Numeric(15, 2), nullable=True)
+    qty: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 3), nullable=True)
+    comm_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(15, 2), nullable=True)
+    taxable_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(15, 2), nullable=True)
+    tds_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(15, 2), nullable=True)
+    tds_de_by_customer: Mapped[Optional[Decimal]] = mapped_column(Numeric(15, 2), nullable=True)
+    amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(15, 2), nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        UniqueConstraint("upload_id", "row_number", name="uq_sales_transaction_upload_row"),
+        Index("ix_sales_transactions_date_ref", "posting_date", "reference"),
+        Index("ix_sales_transactions_item", "item_code", "posting_date"),
+    )
+
+    def __repr__(self) -> str:
+        return f"<SalesTransaction(id={self.id}, reference='{self.reference}', item='{self.item_code}')>"
+
+
+class StockBalance(Base):
+    """Material balance snapshot from a stock balance report upload."""
+
+    __tablename__ = "stock_balances"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    upload_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("uploads.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    row_number: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+    material_code: Mapped[Optional[str]] = mapped_column(String(50), nullable=True, index=True)
+    material_name: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    material_group: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    material_sub_group: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    warehouse: Mapped[Optional[str]] = mapped_column(String(200), nullable=True, index=True)
+    stock_uom: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+
+    opening_qty: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 3), nullable=True)
+    opening_value: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2), nullable=True)
+    receipt_qty: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 3), nullable=True)
+    receipt_value: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2), nullable=True)
+    issue_qty: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 3), nullable=True)
+    issue_value: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2), nullable=True)
+    balance_qty: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 3), nullable=True)
+    balance_value: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2), nullable=True)
+    map_price: Mapped[Optional[Decimal]] = mapped_column(Numeric(15, 2), nullable=True)
+    company: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    from_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    to_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True, index=True)
+
+    region_override: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_by: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        UniqueConstraint("upload_id", "row_number", name="uq_stock_balance_upload_row"),
+        Index("ix_stock_balances_material_warehouse", "material_code", "warehouse"),
+        Index("ix_stock_balances_period", "from_date", "to_date"),
+    )
+
+    def __repr__(self) -> str:
+        return f"<StockBalance(id={self.id}, material='{self.material_code}', warehouse='{self.warehouse}')>"

@@ -2,6 +2,7 @@ import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AuthProvider } from "@/context/AuthContext";
+import { DomainProvider } from "@/context/DomainContext";
 import { AsOfProvider } from "@/context/AsOfContext";
 import { RouteGuard, PublicOnlyGuard } from "@/components/auth/RouteGuard";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
@@ -15,6 +16,10 @@ import { CreditCheckPage } from "@/pages/CreditCheckPage";
 import { SettingsPage } from "@/pages/SettingsPage";
 import { LoginPage } from "@/pages/LoginPage";
 import { SetPasswordPage } from "@/pages/SetPasswordPage";
+
+const EMI_ROLES = ["admin", "finance_uploader", "viewer", "finance_due"];
+const SALES_STOCK_ROLES = ["admin", "sales_stock"];
+const UPLOAD_ROLES = ["admin", "finance_uploader", "finance_due", "sales_stock"];
 
 function AppRoutes() {
   return (
@@ -37,22 +42,44 @@ function AppRoutes() {
           <Route
             path="uploads"
             element={
-              <RouteGuard allowedRoles={["admin", "finance_uploader"]}>
+              <RouteGuard allowedRoles={UPLOAD_ROLES}>
                 <UploadPage />
               </RouteGuard>
             }
           />
+          <Route
+            path="sales-dashboard"
+            element={
+              <RouteGuard allowedRoles={SALES_STOCK_ROLES}>
+                <Dashboard />
+              </RouteGuard>
+            }
+          />
           <Route path="reports" element={<ReportsPage />} />
-          <Route path="contracts" element={<ContractsPage />} />
+          <Route
+            path="contracts"
+            element={
+              <RouteGuard allowedRoles={EMI_ROLES}>
+                <ContractsPage />
+              </RouteGuard>
+            }
+          />
           <Route
             path="reminders"
             element={
-              <RouteGuard allowedRoles={["admin", "finance_uploader"]}>
+              <RouteGuard allowedRoles={["admin", "finance_uploader", "finance_due"]}>
                 <RemindersPage />
               </RouteGuard>
             }
           />
-          <Route path="credit-check" element={<CreditCheckPage />} />
+          <Route
+            path="credit-check"
+            element={
+              <RouteGuard allowedRoles={EMI_ROLES}>
+                <CreditCheckPage />
+              </RouteGuard>
+            }
+          />
           <Route
             path="settings"
             element={
@@ -73,14 +100,16 @@ function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
-        <AsOfProvider>
-          <TooltipProvider>
-            <ErrorBoundary>
-              <AppRoutes />
-            </ErrorBoundary>
-            <Toaster />
-          </TooltipProvider>
-        </AsOfProvider>
+        <DomainProvider>
+          <AsOfProvider>
+            <TooltipProvider>
+              <ErrorBoundary>
+                <AppRoutes />
+              </ErrorBoundary>
+              <Toaster />
+            </TooltipProvider>
+          </AsOfProvider>
+        </DomainProvider>
       </AuthProvider>
     </BrowserRouter>
   );

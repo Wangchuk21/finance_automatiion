@@ -6,6 +6,8 @@ import { Search, User, LogOut, Calendar, KeyRound } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { formatAsOfLabel, useAsOf } from "@/context/AsOfContext";
 import { ChangePasswordDialog } from "@/components/auth/ChangePasswordDialog";
+import { DomainToggle, type DataDomain } from "@/components/ui/domain-toggle";
+import { useDomain } from "@/context/DomainContext";
 import { NotificationBell } from "@/components/notifications/NotificationBell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -28,6 +30,13 @@ export function Header({ onMenuClick }: HeaderProps) {
   const navigate = useNavigate();
   const { user, logout } = useAuth();
   const { asOf, label, options, canSelect, loading, setAsOf } = useAsOf();
+  const { domain, canSwitch, setDomain } = useDomain();
+
+  const handleDomainChange = (next: DataDomain) => {
+    if (next === domain) return;
+    setDomain(next);
+    navigate("/");
+  };
 
   const handleSignOut = async () => {
     try {
@@ -64,8 +73,14 @@ export function Header({ onMenuClick }: HeaderProps) {
           </div>
         </div>
 
-        {/* Right: As-of date + User menu */}
+        {/* Right: Workspace + As-of date + User menu */}
         <div className="flex items-center gap-3">
+          {canSwitch && (
+            <div className="hidden sm:block" title="Switch workspace">
+              <DomainToggle value={domain} onChange={handleDomainChange} compact />
+            </div>
+          )}
+
           {/* As-of month cutoff */}
           {canSelect ? (
             <div className="flex items-center gap-2 rounded-lg px-2.5 py-1 bg-neutral-light/50">

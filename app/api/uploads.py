@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.auth import get_current_user, require_role
+from app.core.auth import get_current_user, require_domain
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.core.confirm import verify_confirm_code
@@ -24,7 +24,7 @@ from app.db.session import get_session
 from app.importer.reader import import_excel_file, calculate_file_checksum, UploadType
 from app.importer.service import upsert_contracts, rollback_upload, upsert_customers, upsert_payments
 from app.importer.comparison import compare_uploads, get_last_confirmed_upload, validate_upload_rules
-from app.models import Upload, UploadStatus, User, UserRole
+from app.models import Upload, UploadStatus, User
 from app.schemas.uploads import (
     UploadCreate,
     UploadResponse,
@@ -46,7 +46,7 @@ from app.schemas.uploads import (
     _parse_as_of_date,
 )
 
-router = APIRouter(tags=["uploads"])
+router = APIRouter(tags=["uploads"], dependencies=[Depends(require_domain("emi"))])
 logger = get_logger(__name__)
 
 # Ensure upload directory exists
@@ -79,7 +79,7 @@ async def create_upload(
     sheet_name: Optional[str] = Form(None),
     header_row: Optional[int] = Form(None),
     session: AsyncSession = Depends(get_session),
-    current_user: User = Depends(require_role(UserRole.ADMIN, UserRole.FINANCE_UPLOADER)),
+    current_user: User = Depends(require_domain("emi")),
 ):
     """
     Step 1: Upload file and parse.
@@ -305,7 +305,7 @@ async def handle_missing_contracts(
     upload_id: int,
     request: MissingContractActionRequest,
     session: AsyncSession = Depends(get_session),
-    current_user: User = Depends(require_role(UserRole.ADMIN, UserRole.FINANCE_UPLOADER)),
+    current_user: User = Depends(require_domain("emi")),
 ):
     """Handle missing contract actions: close, keep active, or decide later."""
     from app.models import ContractClosure, ContractState
@@ -429,7 +429,7 @@ async def confirm_upload(
     upload_id: int,
     request: UploadConfirmRequest,
     session: AsyncSession = Depends(get_session),
-    current_user: User = Depends(require_role(UserRole.ADMIN, UserRole.FINANCE_UPLOADER)),
+    current_user: User = Depends(require_domain("emi")),
 ):
     """
     Step 4: Confirm upload and persist to database.
@@ -475,35 +475,21 @@ async def confirm_upload(
         from app.importer.service import upsert_contracts
         result = await upsert_contracts(session, contracts, upload.id)
         
-        # Create installment history records for the installments touched by
-        # this upload. Previously this loaded EVERY installment in the database
-        # and inserted one history row per installment, which grew slower on
-        # every upload and attributed unrelated contracts to this upload.
+        # Create installment history records for ALL installments (not just changed ones)
+        # This ensures a complete history baseline for future comparisons
         from app.models import Installment, InstallmentHistory
-        from sqlalchemy import insert, select
-
-        history_values = []
-        if result.contract_ids:
-            rows = await session.execute(
-                select(
-                    Installment.id,
-                    Installment.status,
-                    Installment.received_amount,
-                ).where(Installment.contract_id.in_(result.contract_ids))
+        from sqlalchemy import select
+        installments = await session.execute(select(Installment))
+        for inst in installments.scalars().all():
+            history = InstallmentHistory(
+                installment_id=inst.id,
+                upload_id=upload.id,
+                previous_status=None,
+                new_status=inst.status,
+                previous_received=None,
+                new_received=inst.received_amount,
             )
-            history_values = [
-                {
-                    "installment_id": row.id,
-                    "upload_id": upload.id,
-                    "previous_status": None,
-                    "new_status": row.status,
-                    "previous_received": None,
-                    "new_received": row.received_amount,
-                }
-                for row in rows
-            ]
-        if history_values:
-            await session.execute(insert(InstallmentHistory), history_values)
+            session.add(history)
         
         # Update upload status
         upload.status = UploadStatus.CONFIRMED
@@ -541,7 +527,7 @@ async def rollback_upload_endpoint(
     upload_id: int,
     request: UploadRollbackRequest,
     session: AsyncSession = Depends(get_session),
-    current_user: User = Depends(require_role(UserRole.ADMIN, UserRole.FINANCE_UPLOADER)),
+    current_user: User = Depends(require_domain("emi")),
 ):
     """
     Rollback a confirmed upload.
@@ -580,7 +566,7 @@ async def rollback_upload_endpoint(
 async def delete_upload(
     upload_id: int,
     session: AsyncSession = Depends(get_session),
-    current_user: User = Depends(require_role(UserRole.ADMIN, UserRole.FINANCE_UPLOADER)),
+    current_user: User = Depends(require_domain("emi")),
 ):
     """Delete an upload record and its temp file so it can be re-uploaded."""
     upload = await session.get(Upload, upload_id)
@@ -612,7 +598,7 @@ async def create_customer_upload(
     sheet_name: Optional[str] = Form(None),
     header_row: Optional[int] = Form(None),
     session: AsyncSession = Depends(get_session),
-    current_user: User = Depends(require_role(UserRole.ADMIN, UserRole.FINANCE_UPLOADER)),
+    current_user: User = Depends(require_domain("emi")),
 ):
     """
     Step 1: Upload customer file and parse.
@@ -770,7 +756,7 @@ async def confirm_customer_upload(
     upload_id: int,
     request: CustomerUploadConfirmRequest,
     session: AsyncSession = Depends(get_session),
-    current_user: User = Depends(require_role(UserRole.ADMIN, UserRole.FINANCE_UPLOADER)),
+    current_user: User = Depends(require_domain("emi")),
 ):
     """
     Confirm customer upload and persist to database.
@@ -855,7 +841,7 @@ async def create_payment_upload(
     sheet_name: Optional[str] = Form(None),
     header_row: Optional[int] = Form(None),
     session: AsyncSession = Depends(get_session),
-    current_user: User = Depends(require_role(UserRole.ADMIN, UserRole.FINANCE_UPLOADER)),
+    current_user: User = Depends(require_domain("emi")),
 ):
     """
     Step 1: Upload payment file and parse.
@@ -1015,7 +1001,7 @@ async def confirm_payment_upload(
     upload_id: int,
     request: PaymentUploadConfirmRequest,
     session: AsyncSession = Depends(get_session),
-    current_user: User = Depends(require_role(UserRole.ADMIN, UserRole.FINANCE_UPLOADER)),
+    current_user: User = Depends(require_domain("emi")),
 ):
     """
     Confirm payment upload and persist to database.

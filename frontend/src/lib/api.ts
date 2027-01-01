@@ -26,7 +26,7 @@ export function setGlobalAsOf(value: string | null): void {
 }
 
 function withAsOf(url: string, method: string): string {
-  if (!globalAsOf || method !== "GET") return url;
+  if (!globalAsOf || method !== "GET" || /(?:[?&])as_of=/.test(url)) return url;
   const separator = url.includes("?") ? "&" : "?";
   return `${url}${separator}as_of=${encodeURIComponent(globalAsOf)}`;
 }
@@ -38,6 +38,12 @@ function withAsOf(url: string, method: string): string {
  */
 export function formatError(detail: unknown): string {
   if (typeof detail === "string") return detail;
+  if (detail && typeof detail === "object" && "issues" in detail && Array.isArray(detail.issues)) {
+    const messages = (detail.issues as Array<{ message?: unknown }>)
+      .map((issue) => issue.message)
+      .filter((message): message is string => typeof message === "string" && message.length > 0);
+    if (messages.length) return messages.slice(0, 5).join("; ");
+  }
   if (Array.isArray(detail)) {
     return detail
       .map((item: { loc?: string[]; msg?: string }) => {
@@ -135,6 +141,8 @@ export interface UploadRowData {
   date: string;
   status: string;
   contracts: number;
+  upload_type?: string | null;
+  rows?: number | null;
 }
 
 export interface CostCenterContractData {
@@ -639,12 +647,20 @@ export interface ChangePasswordResponse {
   };
 }
 
+export type UserRole =
+  | "admin"
+  | "finance_uploader"
+  | "viewer"
+  | "finance_due"
+  | "sales_stock";
+
 export interface MeResponse {
   id: number;
   username: string;
   email: string;
   full_name: string | null;
   role: string;
+  allowed_domains?: string[];
   is_active: boolean;
   must_change_password: boolean;
   password_changed_at: string | null;
@@ -655,7 +671,7 @@ export interface UserCreateRequest {
   username: string;
   email: string;
   full_name?: string;
-  role: "admin" | "finance_uploader" | "viewer";
+  role: UserRole;
 }
 
 export interface UserCreateResponse {
@@ -684,7 +700,7 @@ export interface UserDeactivateResponse {
 }
 
 export interface UserUpdateRequest {
-  role?: "admin" | "finance_uploader" | "viewer";
+  role?: UserRole;
   is_active?: boolean;
 }
 
@@ -976,5 +992,479 @@ export const notificationsApi = {
     if (params?.offset) qs.set("offset", params.offset.toString());
     const query = qs.toString();
     return fetchJson<NotificationHistoryResponse>(`/notifications/history${query ? `?${query}` : ""}`);
+  },
+};
+
+// ---------------------------------------------------------------------------
+// BTL Sales & Stock uploads / reports
+// ---------------------------------------------------------------------------
+
+export type SalesStockUploadKind = "sales" | "stock";
+
+export interface SalesStockValidationIssue {
+  severity: "error" | "warning" | "info";
+  code: string;
+  message: string;
+  row?: number | null;
+  column?: string | null;
+  value?: string | null;
+}
+
+export interface SalesStockValidationReport {
+  has_errors: boolean;
+  has_warnings?: boolean;
+  error_count?: number;
+  warning_count?: number;
+  issues?: SalesStockValidationIssue[];
+  stats?: Record<string, unknown>;
+}
+
+export interface SalesStockUploadTotals {
+  rows?: number;
+  references?: number;
+  total_amount?: number;
+  total_qty?: number;
+  from_date?: string | null;
+  to_date?: string | null;
+  total_balance_value?: number;
+  by_item_group?: Record<string, number>;
+  by_payment_type?: Record<string, number>;
+  by_material_group?: Record<string, number>;
+  by_warehouse?: Record<string, number>;
+}
+
+export interface SalesStockUploadPreview {
+  id?: number | null;
+  rows_count: number;
+  validation_report: SalesStockValidationReport;
+  totals: SalesStockUploadTotals;
+}
+
+export interface SalesStockUploadResponse {
+  id: number;
+  file_name: string;
+  status: string;
+  as_of_date: string;
+  uploaded_at: string;
+  preview: SalesStockUploadPreview | null;
+}
+
+export interface SalesStockUploadStatusResponse {
+  id: number;
+  status: string;
+  message: string;
+  details?: Record<string, unknown> | null;
+}
+
+export interface SalesStockUploadApi {
+  upload(
+    file: File,
+    asOfDate: string,
+    sheetName?: string,
+    headerRow?: number
+  ): Promise<SalesStockUploadResponse>;
+  getPreview(uploadId: number): Promise<SalesStockUploadPreview>;
+  confirm(uploadId: number, code: string): Promise<SalesStockUploadStatusResponse>;
+  rollback(uploadId: number, code: string): Promise<SalesStockUploadStatusResponse>;
+}
+
+async function uploadSalesStock(
+  kind: SalesStockUploadKind,
+  file: File,
+  asOfDate: string,
+  sheetName?: string,
+  headerRow?: number
+): Promise<SalesStockUploadResponse> {
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("as_of_date", asOfDate);
+  if (sheetName) formData.append("sheet_name", sheetName);
+  if (headerRow) formData.append("header_row", String(headerRow));
+
+  // Same cookie-based auth pattern as the other upload endpoints.
+  const response = await fetch(`${API_BASE}/uploads/${kind}`, {
+    method: "POST",
+    credentials: "include",
+    body: formData,
+  });
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: "Upload failed" }));
+    // Validation failures are returned as a report object inside `detail`.
+    throw new Error(formatError(error.detail) || `HTTP ${response.status}`);
+  }
+  return response.json();
+}
+
+function salesStockUploadApi(kind: SalesStockUploadKind): SalesStockUploadApi {
+  return {
+    upload(file, asOfDate, sheetName, headerRow) {
+      return uploadSalesStock(kind, file, asOfDate, sheetName, headerRow);
+    },
+    getPreview(uploadId) {
+      return fetchJson<SalesStockUploadPreview>(`/uploads/${kind}/${uploadId}/preview`);
+    },
+    confirm(uploadId, code) {
+      return fetchJson<SalesStockUploadStatusResponse>(`/uploads/${kind}/${uploadId}/confirm`, {
+        method: "POST",
+        body: JSON.stringify({ totp_code: code, code }),
+      });
+    },
+    rollback(uploadId, code) {
+      return fetchJson<SalesStockUploadStatusResponse>(`/uploads/${kind}/${uploadId}/rollback`, {
+        method: "POST",
+        body: JSON.stringify({ totp_code: code, code }),
+      });
+    },
+  };
+}
+
+export const salesUploadsApi = salesStockUploadApi("sales");
+export const stockUploadsApi = salesStockUploadApi("stock");
+
+export type SalesGroupBy =
+  | "brand"
+  | "region"
+  | "item_group"
+  | "item_sub_group"
+  | "item_code"
+  | "cost_center"
+  | "warehouse"
+  | "payment_type"
+  | "credit_sale"
+  | "reference";
+
+export type SalesReportKey = "summary" | "detail" | "trend";
+export type StockReportKey = "on_hand" | "movement" | "by_item";
+export type ReportFormat = "xlsx" | "pdf";
+
+export type SalesGranularity = "month" | "day";
+export type StockGroupBy = "item" | "brand" | "region" | "material_group";
+
+export interface SalesReportParams {
+  as_of?: string;
+  from_date?: string;
+  to_date?: string;
+  item_code?: string;
+  item_group?: string;
+  cost_center?: string;
+  warehouse?: string;
+  payment_type?: string;
+  credit_sale?: boolean | "";
+  reference?: string;
+  customer?: string;
+  brand?: string;
+  region?: string;
+  group_by?: SalesGroupBy;
+  granularity?: SalesGranularity;
+  skip?: number;
+  limit?: number;
+}
+
+export interface StockReportParams {
+  as_of?: string;
+  from_date?: string;
+  to_date?: string;
+  material_code?: string;
+  material_group?: string;
+  warehouse?: string;
+  brand?: string;
+  region?: string;
+  group_by?: StockGroupBy;
+  all_snapshots?: boolean;
+  skip?: number;
+  limit?: number;
+}
+
+export type SalesExportParams = SalesReportParams & {
+  report: SalesReportKey;
+  format: ReportFormat;
+};
+
+export type StockExportParams = StockReportParams & {
+  report: StockReportKey;
+  format: ReportFormat;
+};
+
+export interface SalesSummaryTotals {
+  rows: number;
+  references: number;
+  amount: number;
+  qty: number;
+  taxable_amount: number;
+  tds_amount: number;
+  collections: number;
+  outstanding: number;
+}
+
+export interface SalesSummaryGroup {
+  name: string;
+  rows: number;
+  amount: number;
+  qty: number;
+  collections: number;
+  outstanding: number;
+}
+
+export interface SalesSummaryResponse {
+  group_by: SalesGroupBy;
+  totals: SalesSummaryTotals;
+  groups: SalesSummaryGroup[];
+}
+
+export interface SalesDetailItem {
+  id: number;
+  row_number: number | null;
+  posting_date: string | null;
+  reference: string | null;
+  item_code: string | null;
+  item_name: string | null;
+  item_group: string | null;
+  item_sub_group: string | null;
+  uom: string | null;
+  cost_center: string | null;
+  warehouse: string | null;
+  payment_type: string | null;
+  credit_sale: boolean | null;
+  emi_months: number | null;
+  customer: string | null;
+  customer_name: string | null;
+  brand: string | null;
+  region: string | null;
+  cid: string | null;
+  mobile: string | null;
+  bank_account_no: string | null;
+  serial_no: string | null;
+  qty: number;
+  rate: number;
+  amount: number;
+  taxable_amount: number;
+  comm_amount: number;
+  tds_amount: number;
+  contract_received: number | null;
+  contract_outstanding: number | null;
+  contract_state: string | null;
+}
+
+export interface SalesDetailResponse {
+  total: number;
+  items: SalesDetailItem[];
+}
+
+export interface SalesTrendItem {
+  date: string;
+  amount: number;
+  qty: number;
+  rows: number;
+}
+
+export interface SalesTrendResponse {
+  granularity: SalesGranularity;
+  items: SalesTrendItem[];
+}
+
+export interface SalesMonthlyRegionCell {
+  amount: number;
+  qty: number;
+  rows: number;
+}
+
+export interface SalesMonthlyRegionRow {
+  month: string;
+  regions: Record<string, SalesMonthlyRegionCell>;
+  totals: SalesMonthlyRegionCell;
+}
+
+export interface SalesMonthlyRegionResponse {
+  months: string[];
+  regions: string[];
+  rows: SalesMonthlyRegionRow[];
+  region_totals: Record<string, SalesMonthlyRegionCell>;
+  totals: SalesMonthlyRegionCell;
+}
+
+export interface StockItem {
+  id?: number;
+  material_code: string | null;
+  material_name: string | null;
+  material_group?: string | null;
+  material_sub_group?: string | null;
+  warehouse?: string | null;
+  region?: string | null;
+  stock_uom?: string | null;
+  balance_qty: number;
+  balance_value: number;
+  map_price?: number;
+  opening_qty?: number;
+  receipt_qty?: number;
+  issue_qty?: number;
+  issue_value?: number;
+  from_date: string | null;
+  to_date: string | null;
+}
+
+export interface StockTotals {
+  balance_qty?: number;
+  balance_value?: number;
+  opening_qty?: number;
+  receipt_qty?: number;
+  issue_qty?: number;
+  variance_count?: number;
+}
+
+export interface StockListResponse {
+  total: number;
+  totals: StockTotals;
+  items: StockItem[];
+}
+
+export interface StockVariance {
+  id?: number;
+  material_code: string | null;
+  warehouse: string | null;
+  region?: string | null;
+  opening_qty: number;
+  receipt_qty: number;
+  issue_qty: number;
+  balance_qty: number;
+  variance: number;
+}
+
+export interface StockMovementResponse extends StockListResponse {
+  variances: StockVariance[];
+}
+
+export interface StockByItemItem {
+  name: string;
+  item_code: string | null;
+  item_name: string | null;
+  brand: string | null;
+  region: string | null;
+  sold_qty: number;
+  sales_amount: number;
+  issue_qty: number;
+  issue_value: number;
+  balance_qty: number;
+  balance_value: number;
+  estimated_margin: number;
+  margin_note: string;
+}
+
+export interface StockByItemResponse {
+  group_by: StockGroupBy;
+  total: number;
+  items: StockByItemItem[];
+}
+
+export interface StockRegionalBrandCell {
+  balance_qty: number;
+  balance_value: number;
+  rows: number;
+}
+
+export interface StockRegionalBrandRow {
+  region: string;
+  brands: Record<string, StockRegionalBrandCell>;
+  totals: StockRegionalBrandCell;
+}
+
+export interface StockRegionalBrandResponse {
+  as_of: string | null;
+  upload_id: number | null;
+  regions: string[];
+  brands: string[];
+  rows: StockRegionalBrandRow[];
+  brand_totals: Record<string, StockRegionalBrandCell>;
+  totals: StockRegionalBrandCell;
+}
+
+export interface ReportRowEditResponse {
+  id: number;
+  updates: Record<string, unknown>;
+  region?: string | null;
+}
+
+/** Build a query string, skipping empty values while keeping `false` and `0`. */
+function buildReportQuery(params: object): string {
+  const sp = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === "") continue;
+    sp.set(key, String(value));
+  }
+  const query = sp.toString();
+  return query ? `?${query}` : "";
+}
+
+async function fetchReportBlob(url: string): Promise<Blob> {
+  const response = await fetch(`${API_BASE}${withAsOf(url, "GET")}`, {
+    credentials: "include",
+  });
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    let detail: unknown;
+    try {
+      detail = JSON.parse(text).detail;
+    } catch {
+      detail = undefined;
+    }
+    throw new Error(detail ? formatError(detail) : `Export failed (HTTP ${response.status})`);
+  }
+  return response.blob();
+}
+
+export const salesStockReportsApi = {
+  async salesSummary(params?: SalesReportParams): Promise<SalesSummaryResponse> {
+    return fetchJson<SalesSummaryResponse>(`/reports/sales/summary${buildReportQuery(params ?? {})}`);
+  },
+
+  async salesDetail(params?: SalesReportParams): Promise<SalesDetailResponse> {
+    return fetchJson<SalesDetailResponse>(`/reports/sales/detail${buildReportQuery(params ?? {})}`);
+  },
+
+  async salesTrend(params?: SalesReportParams): Promise<SalesTrendResponse> {
+    return fetchJson<SalesTrendResponse>(`/reports/sales/trend${buildReportQuery(params ?? {})}`);
+  },
+
+  async salesMonthlyRegion(params?: SalesReportParams): Promise<SalesMonthlyRegionResponse> {
+    return fetchJson<SalesMonthlyRegionResponse>(
+      `/reports/sales/monthly-region${buildReportQuery(params ?? {})}`
+    );
+  },
+
+  async stockOnHand(params?: StockReportParams): Promise<StockListResponse> {
+    return fetchJson<StockListResponse>(`/reports/stock/on-hand${buildReportQuery(params ?? {})}`);
+  },
+
+  async stockMovement(params?: StockReportParams): Promise<StockMovementResponse> {
+    return fetchJson<StockMovementResponse>(`/reports/stock/movement${buildReportQuery(params ?? {})}`);
+  },
+
+  async stockByItem(params?: StockReportParams): Promise<StockByItemResponse> {
+    return fetchJson<StockByItemResponse>(`/reports/stock/by-item${buildReportQuery(params ?? {})}`);
+  },
+
+  async stockRegionalBrand(params?: StockReportParams): Promise<StockRegionalBrandResponse> {
+    return fetchJson<StockRegionalBrandResponse>(
+      `/reports/stock/regional-brand${buildReportQuery(params ?? {})}`
+    );
+  },
+
+  async updateRow(
+    kind: "sales" | "stock",
+    id: number,
+    updates: Record<string, unknown>
+  ): Promise<ReportRowEditResponse> {
+    return fetchJson<ReportRowEditResponse>(`/reports/${kind}/rows/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ updates }),
+    });
+  },
+
+  async exportSales(params: SalesExportParams): Promise<Blob> {
+    return fetchReportBlob(`/reports/sales/export${buildReportQuery(params)}`);
+  },
+
+  async exportStock(params: StockExportParams): Promise<Blob> {
+    return fetchReportBlob(`/reports/stock/export${buildReportQuery(params)}`);
   },
 };

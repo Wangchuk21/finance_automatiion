@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ExternalLink,
   ArrowRight,
@@ -37,6 +37,9 @@ import {
 import { cn, formatNumber } from "@/lib/utils";
 import { useAuth } from "@/context/AuthContext";
 import { useAsOf } from "@/context/AsOfContext";
+import { useDomain } from "@/context/DomainContext";
+import { StockDashboard } from "@/pages/StockDashboard";
+import { SalesDashboard } from "@/pages/SalesDashboard";
 import {
   dashboardApi,
   type CostCenterContractData,
@@ -57,6 +60,9 @@ const PRESET_OPTIONS = [
 export function Dashboard() {
   const { user } = useAuth();
   const { asOf } = useAsOf();
+  const { domain: activeDomain, canSwitch: canSwitchDomain, setDomain } = useDomain();
+  const navigate = useNavigate();
+  const location = useLocation();
   const canUpload = user?.role !== "viewer";
   const [searchParams, setSearchParams] = useSearchParams();
   const [data, setData] = React.useState<DashboardData | null>(null);
@@ -80,6 +86,10 @@ export function Dashboard() {
   const channel = searchParams.get("channel") || "";
 
   React.useEffect(() => {
+    if (activeDomain !== "emi") {
+      setLoading(false);
+      return;
+    }
     async function fetchDashboard() {
       try {
         setLoading(true);
@@ -99,7 +109,7 @@ export function Dashboard() {
       }
     }
     fetchDashboard();
-  }, [preset, fromMonth, toMonth, region, channel]);
+  }, [activeDomain, preset, fromMonth, toMonth, region, channel]);
 
   const updateParam = (key: string, value: string | null) => {
     const next = new URLSearchParams(searchParams);
@@ -207,6 +217,11 @@ export function Dashboard() {
     }
   }, [costCenterRegion]);
 
+  const stockWorkspace = activeDomain === "sales_stock";
+  if (stockWorkspace) {
+    return location.pathname === "/sales-dashboard" ? <SalesDashboard /> : <StockDashboard />;
+  }
+
   const getExportUrl = () => {
     const query = new URLSearchParams();
     if (preset && preset !== "all") query.set("preset", preset);
@@ -275,6 +290,55 @@ export function Dashboard() {
           </div>
         </div>
       </div>
+
+      {canSwitchDomain && (
+        <Card className="border-primary/30 bg-primary/5">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base">Choose workspace</CardTitle>
+          </CardHeader>
+          <CardContent className="grid gap-3 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => setDomain("emi")}
+              className={cn(
+                "flex items-center justify-between gap-3 rounded-lg border bg-card p-4 text-left transition-colors",
+                activeDomain === "emi"
+                  ? "border-primary"
+                  : "border-border hover:border-primary/50"
+              )}
+            >
+              <div>
+                <p className="font-medium text-text-primary">EMI Dues</p>
+                <p className="mt-1 text-sm text-text-secondary">
+                  Current system: dashboard, reports, contracts and reminders.
+                </p>
+              </div>
+              {activeDomain === "emi" && <Badge variant="primary">Active</Badge>}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDomain("sales_stock");
+                navigate("/");
+              }}
+              className={cn(
+                "flex items-center justify-between gap-3 rounded-lg border bg-card p-4 text-left transition-colors",
+                stockWorkspace
+                  ? "border-primary"
+                  : "border-border hover:border-primary/50"
+              )}
+            >
+              <div>
+                <p className="font-medium text-text-primary">Stock/Sales</p>
+                <p className="mt-1 text-sm text-text-secondary">
+                  Sales and stock dashboards, reports, and uploads.
+                </p>
+              </div>
+              {stockWorkspace && <Badge variant="primary">Active</Badge>}
+            </button>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Date & Filter Controls Card */}
       <Card className="p-4 bg-surface/50 border border-border">

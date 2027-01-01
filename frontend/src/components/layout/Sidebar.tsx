@@ -1,6 +1,6 @@
 "use client";
 
-import { Link, useLocation } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { cn } from "@/lib/utils";
 import {
   LayoutDashboard,
@@ -8,15 +8,18 @@ import {
   Upload,
   Settings,
   BarChart2,
+  TrendingUp,
   Bell,
   Menu,
   ChevronLeft,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DomainToggle, type DataDomain } from "@/components/ui/domain-toggle";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAuth } from "@/context/AuthContext";
+import { useDomain } from "@/context/DomainContext";
 
-const navigation = [
+const emiNavigation = [
   { name: "Dashboard", href: "/", icon: LayoutDashboard },
   { name: "Reports", href: "/reports", icon: BarChart2 },
   { name: "Contracts", href: "/contracts", icon: FileText },
@@ -25,9 +28,27 @@ const navigation = [
   { name: "Settings", href: "/settings", icon: Settings },
 ];
 
+const salesStockNavigation = [
+  { name: "Stock Dashboard", href: "/", icon: LayoutDashboard },
+  { name: "Sales Dashboard", href: "/sales-dashboard", icon: TrendingUp },
+  { name: "Sales & Stock Reports", href: "/reports", icon: BarChart2 },
+  { name: "Sales & Stock Uploads", href: "/uploads", icon: Upload },
+  { name: "Settings", href: "/settings", icon: Settings },
+];
+
 export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
   const location = useLocation();
+  const navigate = useNavigate();
   const { user } = useAuth();
+  const { domain, canSwitch, setDomain } = useDomain();
+
+  const handleDomainChange = (next: DataDomain) => {
+    if (next === domain) return;
+    setDomain(next);
+    navigate("/");
+  };
+
+  const navigation = domain === "emi" ? emiNavigation : salesStockNavigation;
   const visibleNavigation = navigation.filter((item) => {
     if (item.href === "/settings") return user?.role === "admin";
     if (item.href === "/reminders" || item.href === "/uploads") {
@@ -66,6 +87,20 @@ export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle:
 
           {/* Navigation */}
           <nav className="flex-1 py-4 px-2 space-y-1 overflow-y-auto">
+            {canSwitch && (
+              <div className={cn("mb-4 border-b border-border pb-4", collapsed && "flex justify-center")}>
+                {!collapsed && (
+                  <p className="mb-2 px-1 text-[11px] font-semibold uppercase tracking-wide text-text-secondary">
+                    Workspace
+                  </p>
+                )}
+                <DomainToggle
+                  value={domain}
+                  onChange={handleDomainChange}
+                  compact={collapsed}
+                />
+              </div>
+            )}
             {visibleNavigation.map((item) => {
               const isActive = location.pathname === item.href || (item.href !== "/" && location.pathname.startsWith(item.href));
               return (

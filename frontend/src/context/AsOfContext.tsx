@@ -65,7 +65,9 @@ const AsOfContext = createContext<AsOfContextType | null>(null);
 export function AsOfProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
   const canSelect =
-    user?.role === "admin" || user?.role === "finance_uploader";
+    user?.role === "admin" ||
+    user?.role === "finance_uploader" ||
+    user?.role === "finance_due";
 
   const [options, setOptions] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);

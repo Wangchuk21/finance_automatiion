@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.core.auth import get_current_user as get_current_user_dep
+from app.core.auth import require_not_must_change_password
 from app.db.session import Base, get_session
 from app.main import app
 from app.models import (
@@ -168,6 +169,7 @@ async def test_contracts_api_e2e():
             yield session
 
     app.dependency_overrides[get_session] = override_get_session
+    app.dependency_overrides[require_not_must_change_password] = lambda: SimpleNamespace(role="admin")
 
     try:
         transport = httpx.ASGITransport(app=app)
@@ -429,6 +431,7 @@ async def test_contracts_api_e2e():
             assert resp.json()["customer"] == "Alicia"
     finally:
         app.dependency_overrides.pop(get_current_user_dep, None)
+        app.dependency_overrides.pop(require_not_must_change_password, None)
         app.dependency_overrides.pop(get_session, None)
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.drop_all)
@@ -498,6 +501,7 @@ async def test_installments_report_past_unpaid_month_as_overdue():
             yield session
 
     app.dependency_overrides[get_session] = override_get_session
+    app.dependency_overrides[require_not_must_change_password] = lambda: SimpleNamespace(role="admin")
 
     try:
         transport = httpx.ASGITransport(app=app)
@@ -510,6 +514,7 @@ async def test_installments_report_past_unpaid_month_as_overdue():
         assert statuses[THIS_MONTH.isoformat()] == "paid"
         assert statuses[TWO_MONTHS_AGO.isoformat()] == "partial"
     finally:
+        app.dependency_overrides.pop(require_not_must_change_password, None)
         app.dependency_overrides.pop(get_session, None)
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.drop_all)
@@ -586,6 +591,7 @@ async def test_installment_history_endpoint():
             yield session
 
     app.dependency_overrides[get_session] = override_get_session
+    app.dependency_overrides[require_not_must_change_password] = lambda: SimpleNamespace(role="admin")
     try:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -608,6 +614,7 @@ async def test_installment_history_endpoint():
             )
             assert resp.status_code == 404
     finally:
+        app.dependency_overrides.pop(require_not_must_change_password, None)
         app.dependency_overrides.pop(get_session, None)
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.drop_all)

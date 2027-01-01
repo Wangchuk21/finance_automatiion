@@ -15,7 +15,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.as_of import parse_as_of_month
-from app.core.auth import get_current_user, require_role
+from app.core.auth import require_domain, require_role
 from app.core.confirm import verify_confirm_code
 from app.core.installments import determine_installment_status
 from app.core.metrics import calculate_months_left
@@ -35,7 +35,7 @@ from app.schemas.uploads import CloseContractRequest, CloseContractResponse
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_domain("emi"))])
 
 SORT_KEYS = {
     "reference",
@@ -590,7 +590,7 @@ async def close_contract_endpoint(
     contract_id: int,
     request: CloseContractRequest,
     session: AsyncSession = Depends(get_session),
-    current_user: User = Depends(require_role(UserRole.ADMIN, UserRole.FINANCE_UPLOADER)),
+    current_user: User = Depends(require_domain("emi")),
 ):
     """
     Close a contract.

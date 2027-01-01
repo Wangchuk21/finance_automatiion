@@ -12,12 +12,16 @@ from sqlalchemy import func, select, case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.as_of import parse_as_of_month
-from app.core.auth import get_current_user, require_not_must_change_password
+from app.core.auth import get_current_user, require_domain, require_not_must_change_password
 from app.core.metrics import calculate_months_left
 from app.db.session import get_session
 from app.models import Contract, Installment, InstallmentStatus, ContractState, Upload, UploadStatus, User
 
-router = APIRouter(prefix="/dashboard", tags=["dashboard"])
+router = APIRouter(
+    prefix="/dashboard",
+    tags=["dashboard"],
+    dependencies=[Depends(require_domain("emi"))],
+)
 
 
 def parse_month_param(val: Optional[str]) -> Optional[date]:
@@ -911,19 +915,27 @@ async def get_recent_uploads_data(session: AsyncSession) -> List[dict]:
     )
     uploads = result.scalars().all()
 
-    return [
-        {
-            "id": u.id,
-            "file_name": u.file_name,
-            "date": u.upload_time.strftime("%d %b %Y"),
-            "status": u.status.value,
-            "contracts": (
-                json.loads(u.summary).get("upsert_result", {}).get("contracts_created", 0) +
-                json.loads(u.summary).get("upsert_result", {}).get("contracts_updated", 0)
-            ) if u.summary else 0,
-        }
-        for u in uploads
-    ]
+    rows = []
+    for upload in uploads:
+        summary = json.loads(upload.summary) if upload.summary else {}
+        upload_type = summary.get("upload_type")
+        rows.append(
+            {
+                "id": upload.id,
+                "file_name": upload.file_name,
+                "date": upload.upload_time.strftime("%d %b %Y"),
+                "status": upload.status.value,
+                "contracts": (
+                    summary.get("upsert_result", {}).get("contracts_created", 0)
+                    + summary.get("upsert_result", {}).get("contracts_updated", 0)
+                    if upload_type not in {"sales", "stock"}
+                    else 0
+                ),
+                "upload_type": upload_type,
+                "rows": summary.get("rows_count", 0) if upload_type in {"sales", "stock"} else None,
+            }
+        )
+    return rows
 
 
 async def get_contracts_table_data(

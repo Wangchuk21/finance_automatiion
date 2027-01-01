@@ -4,7 +4,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.auth import get_current_user, require_not_must_change_password, require_role
+from app.core.auth import get_current_user, require_domain, require_not_must_change_password, require_role
 from app.db.session import get_session
 from app.models import User, UserRole
 from app.schemas.notifications import (
@@ -19,7 +19,7 @@ from app.schemas.notifications import (
 )
 from app.services import notification_service
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_domain("emi"))])
 
 
 # ---------------------------------------------------------------------------

@@ -32,23 +32,33 @@ import {
   SelectContent,
   SelectItem,
 } from "@/components/ui/select";
-import { authApi, type UserListResponse, type UserCreateRequest, type UserCreateResponse } from "@/lib/api";
+import { authApi, type UserListResponse, type UserCreateRequest, type UserCreateResponse, type UserRole } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { cn } from "@/lib/utils";
 
-type UserRole = "admin" | "finance_uploader" | "viewer";
-
 const roleLabels: Record<UserRole, string> = {
-  admin: "Admin",
+  admin: "Admin (both systems)",
   finance_uploader: "Finance Uploader",
   viewer: "Viewer",
+  finance_due: "Finance Dues",
+  sales_stock: "Sales & Stock",
 };
 
 const roleColors: Record<UserRole, string> = {
   admin: "bg-critical/10 text-critical border-critical/20",
   finance_uploader: "bg-warning/10 text-warning border-warning/20",
   viewer: "bg-neutral-light text-neutral dark:bg-neutral-light/20",
+  finance_due: "bg-primary/10 text-primary border-primary/20",
+  sales_stock: "bg-success/10 text-success border-success/20",
 };
+
+const ROLE_OPTIONS: UserRole[] = [
+  "admin",
+  "finance_due",
+  "sales_stock",
+  "finance_uploader",
+  "viewer",
+];
 
 export function SettingsPage() {
   const { user: currentUser } = useAuth();
@@ -273,9 +283,9 @@ export function SettingsPage() {
                     <SelectValue placeholder="Select role" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="admin">Admin</SelectItem>
-                    <SelectItem value="finance_uploader">Finance Uploader</SelectItem>
-                    <SelectItem value="viewer">Viewer</SelectItem>
+                    {ROLE_OPTIONS.map((role) => (
+                      <SelectItem key={role} value={role}>{roleLabels[role]}</SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>

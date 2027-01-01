@@ -9,12 +9,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.auth import get_current_user
+from app.core.auth import get_current_user, require_domain
 from app.core.installments import determine_installment_status
 from app.db.session import get_session
 from app.models import Contract, ContractState, Installment, InstallmentStatus, User
 
-router = APIRouter(tags=["credit-check"])
+router = APIRouter(tags=["credit-check"], dependencies=[Depends(require_domain("emi"))])
 
 
 class CreditScoreResponse(BaseModel):

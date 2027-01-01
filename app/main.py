@@ -80,10 +80,21 @@ async def root():
 
 
 # Import and include routers
-from app.api import auth, contracts, credit_check, dashboard, notifications, uploads
+from app.api import (
+    auth,
+    contracts,
+    credit_check,
+    dashboard,
+    notifications,
+    sales_stock_reports,
+    sales_stock_uploads,
+    uploads,
+)
 app.include_router(auth.router, prefix="/api/v1", tags=["auth"])
 app.include_router(dashboard.router, prefix="/api/v1", tags=["dashboard"])
 app.include_router(uploads.router, prefix="/api/v1/uploads", tags=["uploads"])
+app.include_router(sales_stock_uploads.router, prefix="/api/v1", tags=["sales-stock-uploads"])
+app.include_router(sales_stock_reports.router, prefix="/api/v1", tags=["sales-stock-reports"])
 app.include_router(contracts.router, prefix="/api/v1/contracts", tags=["contracts"])
 app.include_router(credit_check.router, prefix="/api/v1/credit-check", tags=["credit-check"])
 app.include_router(notifications.router, prefix="/api/v1/notifications", tags=["notifications"])
