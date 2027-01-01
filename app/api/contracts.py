@@ -15,11 +15,12 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.as_of import parse_as_of_month
-from app.core.auth import require_domain, require_role
+from app.core.auth import mask_pii, require_domain, require_not_must_change_password, require_role
 from app.core.confirm import verify_confirm_code
 from app.core.installments import determine_installment_status
 from app.core.metrics import calculate_months_left
 from app.db.session import get_session
+from app.importer.column_map import clean_email
 from app.models import (
     Contract,
     ContractClosure,
@@ -112,6 +113,7 @@ def _serialize_contract(
     contract: Contract,
     received: Optional[Decimal],
     total_due: Optional[Decimal],
+    role: str = "admin",
 ) -> dict:
     received_value = Decimal(received or 0)
     total_due_value = Decimal(total_due or 0)
@@ -126,6 +128,7 @@ def _serialize_contract(
         "customer": contract.customer or "",
         "cid": contract.cid or "",
         "mobile": contract.mobile or "",
+        "email": mask_pii(contract.email, role),
         "item": contract.item or "",
         "brand": contract.brand or "",
         "ministry_agency": contract.ministry_agency or "",
@@ -199,6 +202,7 @@ async def list_contracts(
     limit: int = Query(25, ge=1, le=10000),
     as_of: Optional[str] = Query(None, description="As-of month (YYYY-MM)"),
     session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(require_not_must_change_password),
 ):
     """List contracts with filters, sorting, pagination, and a filtered summary."""
     conditions = []
@@ -215,6 +219,7 @@ async def list_contracts(
                 Contract.customer.ilike(term),
                 Contract.cid.ilike(term),
                 Contract.mobile.ilike(term),
+                Contract.email.ilike(term),
             )
         )
 
@@ -278,7 +283,7 @@ async def list_contracts(
 
     rows = (await session.execute(stmt)).all()
     items = [
-        _serialize_contract(row[0], row.received, row.total_due)
+        _serialize_contract(row[0], row.received, row.total_due, current_user.role)
         for row in rows
     ]
 
@@ -424,6 +429,7 @@ async def get_contract(
     contract_id: int,
     as_of: Optional[str] = Query(None, description="As-of month (YYYY-MM)"),
     session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(require_not_must_change_password),
 ):
     """Get one contract with its financial summary up to the as-of month."""
     contract = await session.get(Contract, contract_id)
@@ -433,7 +439,7 @@ async def get_contract(
     received, total_due = await _contract_totals(
         session, contract_id, parse_as_of_month(as_of)
     )
-    return _serialize_contract(contract, received, total_due)
+    return _serialize_contract(contract, received, total_due, current_user.role)
 
 
 @router.patch("/{contract_id}")
@@ -460,6 +466,7 @@ async def update_contract(
         "customer",
         "cid",
         "mobile",
+        "email",
         "item",
         "brand",
         "region",
@@ -475,6 +482,12 @@ async def update_contract(
     if "customer" in updates and not updates["customer"]:
         raise HTTPException(status_code=422, detail="Customer cannot be empty")
 
+    if "email" in updates and updates["email"] is not None:
+        cleaned_email, email_warning = clean_email(updates["email"])
+        if email_warning and not cleaned_email:
+            raise HTTPException(status_code=422, detail=email_warning)
+        updates["email"] = cleaned_email
+
     start_date = updates.get("start_date", contract.start_date)
     end_date = updates.get("end_date", contract.end_date)
     if start_date and end_date and start_date > end_date:
@@ -489,7 +502,7 @@ async def update_contract(
     await session.refresh(contract)
 
     received, total_due = await _contract_totals(session, contract_id)
-    return _serialize_contract(contract, received, total_due)
+    return _serialize_contract(contract, received, total_due, current_user.role)
 
 
 @router.get("/{contract_id}/installments")

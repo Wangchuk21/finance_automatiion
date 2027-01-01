@@ -19,6 +19,7 @@ class ContractUpdateRequest(BaseModel):
     customer: Optional[str] = None
     cid: Optional[str] = None
     mobile: Optional[str] = None
+    email: Optional[str] = None
     item: Optional[str] = None
     brand: Optional[str] = None
     region: Optional[str] = None

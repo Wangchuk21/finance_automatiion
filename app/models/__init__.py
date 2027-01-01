@@ -71,6 +71,7 @@ class Contract(Base):
     customer: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     cid: Mapped[Optional[str]] = mapped_column(String(50), nullable=True, index=True)
     mobile: Mapped[Optional[str]] = mapped_column(String(50), nullable=True, index=True)
+    email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
 
     # Dates
     contract_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)

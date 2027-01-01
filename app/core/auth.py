@@ -179,6 +179,17 @@ DOMAIN_LABELS: dict[str, str] = {
 }
 
 
+def mask_pii(value: str | None, role: str) -> str:
+    """Return a PII value in full for privileged roles, masked for viewers."""
+    if not value:
+        return ""
+    if role in FULL_PII_ROLES:
+        return value
+    if len(value) <= 4:
+        return "*" * len(value)
+    return f"{value[:2]}{'*' * (len(value) - 4)}{value[-2:]}"
+
+
 def allowed_domains_for_role(role: str) -> list[str]:
     """Return the workspaces accessible to a role, in default order."""
     return [domain for domain, roles in DOMAIN_ROLES.items() if role in roles]

@@ -122,6 +122,7 @@ async def get_reminder_candidates(
         min_balance=min_balance,
         template_id=template_id,
         custom_template=custom_template,
+        role=current_user.role,
     )
 
 
@@ -132,8 +133,8 @@ async def send_customer_reminders(
     current_user: User = Depends(require_role(UserRole.ADMIN)),
 ):
     """
-    Dispatch SMS reminders to customers for the specified contract IDs.
-    Only admins can send customer SMS reminders.
+    Dispatch SMS and email reminders to customers for the specified contract IDs.
+    Only admins can send customer reminders.
     """
     if not payload.contract_ids:
         raise HTTPException(

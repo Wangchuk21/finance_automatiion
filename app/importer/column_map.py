@@ -41,6 +41,18 @@ CANONICAL_COLUMNS = {
         "contact no.",
         "contact number",
     ],
+    "email": [
+        "email",
+        "email id",
+        "email_id",
+        "e-mail",
+        "e-mail id",
+        "e mail",
+        "e mail id",
+        "email address",
+        "customer email",
+        "customer email id",
+    ],
     "start_date": ["posting date", "posting_date", "posting", "start date", "start_date"],
     "contract_date": ["contract date", "contract_date"],
     "end_date": ["ending date", "ending_date", "end date", "end_date"],
@@ -682,6 +694,38 @@ def clean_mobile(value: any) -> Tuple[str, bool]:
         is_valid = bool(re.match(r"^[6-9]\d{9}$", cleaned))
     
     return cleaned, is_valid
+
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]{2,}$")
+
+
+def clean_email(value: Any) -> Tuple[Optional[str], Optional[str]]:
+    """Clean an email cell and return ``(email, warning)``.
+
+    Stray whitespace around ``@`` or in the domain is repaired unambiguously.
+    A stray space inside the local part is removed with a warning when that
+    produces a valid address. Values that still cannot be parsed as an email
+    return ``(None, warning)`` so the upload can warn without failing.
+    """
+    if value is None:
+        return None, None
+    raw = str(value).strip()
+    if not raw or raw.lower() in ("na", "n/a", "-", "nil", "none"):
+        return None, None
+
+    candidate = re.sub(r"\s*@\s*", "@", raw)
+    candidate = re.sub(r"\s*\.\s*", ".", candidate)
+    if _EMAIL_RE.match(candidate):
+        if candidate != raw:
+            return candidate, f"Cleaned malformed Email ID '{raw}' to '{candidate}'"
+        return candidate, None
+
+    # Remove remaining internal whitespace (e.g. "jigmejigme 964@gmail.com").
+    compact = re.sub(r"\s+", "", candidate)
+    if _EMAIL_RE.match(compact):
+        return compact, f"Cleaned malformed Email ID '{raw}' to '{compact}'"
+
+    return None, f"Invalid Email ID '{raw}' skipped"
 
 
 def derive_channel(

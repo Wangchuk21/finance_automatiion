@@ -133,12 +133,14 @@ async def test_notifications_full_flow():
             resp_templates = await client.get("/api/v1/notifications/templates")
             assert resp_templates.status_code == 200
             templates = resp_templates.json()
-            assert len(templates) == 2
+            assert len(templates) == 4
             assert {t["name"] for t in templates} == {
                 "EMI Payment Reminder",
                 "Cycle-Ended Balance Reminder",
+                "EMI Payment Reminder (Email)",
+                "Cycle-Ended Balance Reminder (Email)",
             }
-            assert all(t["channel"] == "sms" for t in templates)
+            assert {t["channel"] for t in templates} == {"sms", "email"}
 
             # 2. Test In-App Notifications
             resp_in_app = await client.get("/api/v1/notifications/in-app")

@@ -350,6 +350,7 @@ export function ContractsPage() {
         "Customer",
         "CID",
         "Mobile",
+        "Email",
         "Item",
         "Brand",
         "Region",
@@ -372,6 +373,7 @@ export function ContractsPage() {
         contract.customer,
         contract.cid,
         contract.mobile,
+        contract.email,
         contract.item,
         contract.brand,
         contract.region,
@@ -1391,6 +1393,7 @@ function ContractDetailDrawer({
                   <DetailRow label="Ministry / Agency" value={contract.ministry_agency || "—"} />
                   <DetailRow label="CID" value={contract.cid || "—"} />
                   <DetailRow label="Mobile" value={contract.mobile || "—"} />
+                  <DetailRow label="Email" value={contract.email || "—"} />
                   <DetailRow
                     label="Start date"
                     value={contract.start_date ? formatDate(contract.start_date) : "—"}
@@ -1535,6 +1538,7 @@ type EditContractForm = {
   customer: string;
   cid: string;
   mobile: string;
+  email: string;
   item: string;
   brand: string;
   region: string;
@@ -1553,6 +1557,7 @@ const EMPTY_EDIT_FORM: EditContractForm = {
   customer: "",
   cid: "",
   mobile: "",
+  email: "",
   item: "",
   brand: "",
   region: "",
@@ -1573,6 +1578,7 @@ function contractToEditForm(contract: ContractListItem): EditContractForm {
     customer: value(contract.customer),
     cid: value(contract.cid),
     mobile: value(contract.mobile),
+    email: value(contract.email),
     item: value(contract.item),
     brand: value(contract.brand),
     region: value(contract.region),
@@ -1654,6 +1660,7 @@ function EditContractDialog({
         customer: form.customer.trim(),
         cid: text(form.cid),
         mobile: text(form.mobile),
+        email: text(form.email),
         item: text(form.item),
         brand: text(form.brand),
         region: text(form.region),
@@ -1715,6 +1722,9 @@ function EditContractDialog({
             </EditField>
             <EditField label="Mobile">
               <Input value={form.mobile} onChange={setField("mobile")} />
+            </EditField>
+            <EditField label="Email">
+              <Input type="email" value={form.email} onChange={setField("email")} />
             </EditField>
             <EditField label="Payment type">
               <Input value={form.payment_type} onChange={setField("payment_type")} />

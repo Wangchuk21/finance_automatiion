@@ -151,6 +151,7 @@ export interface CostCenterContractData {
   customer: string;
   cid: string;
   mobile: string;
+  email: string;
   item: string;
   brand: string;
   ministry_agency: string;
@@ -177,6 +178,7 @@ export interface ContractListItem {
   customer: string;
   cid: string;
   mobile: string;
+  email: string;
   item: string;
   brand: string;
   ministry_agency: string;
@@ -203,6 +205,7 @@ export interface ContractUpdateRequest {
   customer?: string | null;
   cid?: string | null;
   mobile?: string | null;
+  email?: string | null;
   item?: string | null;
   brand?: string | null;
   region?: string | null;
@@ -419,6 +422,7 @@ export interface ReportOverdueItem {
   customer: string;
   cid: string;
   mobile: string;
+  email: string;
   region: string;
   cost_center: string;
   brand: string;
@@ -876,6 +880,8 @@ export interface ReminderCandidate {
   customer: string;
   cid?: string;
   mobile?: string;
+  email?: string | null;
+  has_email?: boolean;
   region?: string;
   cost_center?: string;
   item?: string;
@@ -893,6 +899,8 @@ export interface ReminderPreviewResponse {
   total_eligible: number;
   with_mobile_count: number;
   missing_mobile_count: number;
+  with_email_count: number;
+  missing_email_count: number;
   total_balance_due: number;
   candidates: ReminderCandidate[];
   templates: NotificationTemplate[];
@@ -909,6 +917,9 @@ export interface SendRemindersResponse {
   sent_count: number;
   failed_count: number;
   skipped_no_phone: number;
+  email_sent_count: number;
+  email_failed_count: number;
+  skipped_no_email: number;
   message: string;
 }
 

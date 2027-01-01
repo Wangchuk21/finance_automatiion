@@ -20,6 +20,7 @@ from app.importer.column_map import (
     parse_date,
     clean_cid,
     clean_customer,
+    clean_email,
     clean_mobile,
     derive_channel,
     reshape_month_columns,
@@ -201,6 +202,9 @@ def parse_sheet_to_contracts(parsed: ParsedSheet) -> List[Dict[str, Any]]:
             elif canonical == "mobile":
                 mobile, _ = clean_mobile(value)
                 contract[canonical] = mobile
+            elif canonical == "email":
+                email, _ = clean_email(value)
+                contract[canonical] = email
             elif canonical in ("contract_date", "start_date", "end_date"):
                 contract[canonical] = parse_date(value)
             elif canonical in ("emi_months", "count", "months"):
@@ -382,6 +386,27 @@ def import_excel_file(
         return _import_full_upload(parsed, header_row, as_of)
 
 
+def _add_email_warnings(
+    report: ValidationReport,
+    parsed: ParsedSheet,
+    header_row: Optional[int],
+) -> None:
+    """Report cleaned or invalid email values without failing the upload."""
+    email_cols = [
+        orig for orig, canon in parsed.static_columns.items() if canon == "email"
+    ]
+    if not email_cols:
+        return
+    orig_col = email_cols[0]
+    for row_idx, row in enumerate(parsed.rows, start=header_row + 1 if header_row else 2):
+        ref = str(row.get("Reference", "")).strip().lower()
+        if ref in ("total", "sum", "grand total", "subtotal"):
+            continue
+        _, warning = clean_email(row.get(orig_col))
+        if warning:
+            report.add_warning("invalid_email", warning, row=row_idx, column=orig_col)
+
+
 def _import_full_upload(
     parsed: ParsedSheet,
     header_row: Optional[int],
@@ -429,6 +454,8 @@ def _import_full_upload(
                     report.add_warning("invalid_ending_date", f"Invalid Ending Date format: '{val}'; derived from posting month and EMI months", row=row_idx, column=ending_orig, value=val)
             elif posting_orig:
                 report.add_warning("missing_ending_date", f"Missing Ending Date; derived from posting month and EMI months", row=row_idx)
+
+    _add_email_warnings(report, parsed, header_row)
 
     # Convert to contract format
     contracts = parse_sheet_to_contracts(parsed)
@@ -479,6 +506,8 @@ def _import_customer_upload(
                 f"Row {row_idx}: No CID, mobile, or customer name provided",
                 row=row_idx,
             )
+
+    _add_email_warnings(report, parsed, header_row)
 
     # Parse static contract data only (no installments)
     contracts = parse_sheet_to_contracts_customer_only(parsed)
@@ -569,6 +598,9 @@ def parse_sheet_to_contracts_customer_only(parsed: ParsedSheet) -> List[Dict[str
             elif canonical == "mobile":
                 mobile, _ = clean_mobile(value)
                 contract[canonical] = mobile
+            elif canonical == "email":
+                email, _ = clean_email(value)
+                contract[canonical] = email
             elif canonical in ("contract_date", "start_date", "end_date"):
                 contract[canonical] = parse_date(value)
             elif canonical in ("emi_months", "count", "months"):

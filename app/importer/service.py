@@ -170,6 +170,7 @@ def _update_contract_fields(contract: Contract, data: Dict[str, Any]) -> None:
         "customer": "customer",
         "cid": "cid",
         "mobile": "mobile",
+        "email": "email",
         "sales_amount": "sales_amount",
         "gst": "gst",
     }

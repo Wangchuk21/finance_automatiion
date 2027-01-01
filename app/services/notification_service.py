@@ -1,5 +1,7 @@
-"""Service layer for notifications, staff in-app alerts, and customer SMS reminders."""
+"""Service layer for notifications, staff in-app alerts, and customer SMS/email reminders."""
 
+import asyncio
+import html
 import json
 import logging
 import re
@@ -11,7 +13,10 @@ from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.auth import mask_pii
 from app.core.config import settings
+from app.core.email import send_email
+from app.importer.column_map import clean_email
 from app.models import (
     Contract,
     Installment,
@@ -43,8 +48,10 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_TEMPLATE_NAME = "EMI Payment Reminder"
 CYCLE_ENDED_TEMPLATE_NAME = "Cycle-Ended Balance Reminder"
+EMAIL_TEMPLATE_NAME = "EMI Payment Reminder (Email)"
+CYCLE_ENDED_EMAIL_TEMPLATE_NAME = "Cycle-Ended Balance Reminder (Email)"
 
-DEFAULT_TEMPLATES = [
+SMS_TEMPLATES = [
     {
         "name": DEFAULT_TEMPLATE_NAME,
         "channel": "sms",
@@ -91,6 +98,25 @@ DEFAULT_TEMPLATES = [
     },
 ]
 
+DEFAULT_TEMPLATES = SMS_TEMPLATES + [
+    {
+        "name": EMAIL_TEMPLATE_NAME,
+        "channel": "email",
+        "subject": "EMI Payment Reminder",
+        "body_template": SMS_TEMPLATES[0]["body_template"],
+        "variables": SMS_TEMPLATES[0]["variables"],
+        "is_active": True,
+    },
+    {
+        "name": CYCLE_ENDED_EMAIL_TEMPLATE_NAME,
+        "channel": "email",
+        "subject": "Cycle-Ended Balance Reminder",
+        "body_template": SMS_TEMPLATES[1]["body_template"],
+        "variables": SMS_TEMPLATES[1]["variables"],
+        "is_active": True,
+    },
+]
+
 AVAILABLE_TEMPLATE_VARIABLES = [
     "customer",
     "balance_due",
@@ -112,11 +138,11 @@ AVAILABLE_TEMPLATE_VARIABLES = [
 # ---------------------------------------------------------------------------
 
 async def ensure_default_templates(session: AsyncSession) -> List[NotificationTemplate]:
-    """Ensure the two SMS reminder templates exist.
+    """Ensure the SMS and email reminder templates exist.
 
     Existing template text is never overwritten here so edits made in the UI
-    survive restarts. One template covers active EMI cycles, the other covers
-    customers whose cycle has ended but who still owe a balance.
+    survive restarts. Each channel covers active EMI cycles and customers whose
+    cycle has ended but who still owe a balance.
     """
     result = await session.execute(select(NotificationTemplate))
     existing = list(result.scalars().all())
@@ -169,7 +195,7 @@ async def update_template(
     template_id: int,
     payload: NotificationTemplateUpdate,
 ) -> Optional[NotificationTemplateResponse]:
-    """Update the text of an existing SMS reminder template."""
+    """Update the text of an existing SMS/email reminder template."""
     result = await session.execute(
         select(NotificationTemplate).where(NotificationTemplate.id == template_id)
     )
@@ -375,9 +401,11 @@ def _format_cycle_end_date(value: Any) -> str:
     return str(value)
 
 
-def _template_audience(template: Any) -> str:
+def _template_audience(template: Any, channel: str = "sms") -> str:
     """Which customers a template is meant for."""
-    if getattr(template, "name", None) == CYCLE_ENDED_TEMPLATE_NAME:
+    if getattr(template, "channel", "sms") != channel:
+        return "other"
+    if "cycle-ended" in str(getattr(template, "name", "")).lower():
         return "cycle_ended"
     return "active"
 
@@ -385,10 +413,14 @@ def _template_audience(template: Any) -> str:
 def _audience_template(
     templates: List[NotificationTemplateResponse],
     cycle_ended: bool,
+    channel: str = "sms",
 ) -> Optional[NotificationTemplateResponse]:
-    """Return the template dedicated to this audience."""
+    """Return the template dedicated to this audience and channel."""
     audience = "cycle_ended" if cycle_ended else "active"
-    return next((t for t in templates if _template_audience(t) == audience), None)
+    return next(
+        (t for t in templates if _template_audience(t, channel) == audience),
+        None,
+    )
 
 
 def _select_template_text(
@@ -396,8 +428,9 @@ def _select_template_text(
     template_id: Optional[int],
     custom_template: Optional[str],
     cycle_ended: bool,
+    channel: str = "sms",
 ) -> Optional[str]:
-    """Pick the SMS text for a candidate.
+    """Pick the rendered text for a candidate and channel.
 
     A custom template (used by API clients for one-off previews) always wins.
     The admin-selected template is used for its own audience; the other audience
@@ -409,11 +442,24 @@ def _select_template_text(
     audience = "cycle_ended" if cycle_ended else "active"
     if template_id:
         selected = next((t for t in templates if t.id == template_id), None)
-        if selected is not None and _template_audience(selected) == audience:
+        if selected is not None and _template_audience(selected, channel) == audience:
             return selected.body_template
 
-    default = _audience_template(templates, cycle_ended)
+    default = _audience_template(templates, cycle_ended, channel)
     return default.body_template if default else None
+
+
+def _render_email_html(text: str) -> str:
+    """Wrap plain reminder text in a simple, escaped HTML email."""
+    paragraphs = "<br>".join(html.escape(line) for line in text.splitlines())
+    return (
+        "<!DOCTYPE html><html><body style=\"font-family: Arial, sans-serif; "
+        "line-height: 1.6; color: #333;\">"
+        f"<p>{paragraphs}</p>"
+        "<hr><p style=\"color: #888; font-size: 0.85em;\">"
+        "This is an automated message from Finance Automation. Please do not reply."
+        "</p></body></html>"
+    )
 
 
 def _render_sms_template(
@@ -456,9 +502,10 @@ async def get_reminder_candidates(
     min_balance: float = 1.0,
     template_id: Optional[int] = None,
     custom_template: Optional[str] = None,
+    role: str = "admin",
 ) -> ReminderPreviewResponse:
     """
-    Calculate candidates who have unpaid balances and format SMS reminders for them.
+    Calculate candidates who have unpaid balances and format SMS/email reminders.
     """
     # Ensure default templates
     templates_list = await list_templates(session)
@@ -552,6 +599,8 @@ async def get_reminder_candidates(
     total_balance_due = 0.0
     with_mobile = 0
     missing_mobile = 0
+    with_email = 0
+    missing_email = 0
 
     for contract, total_due, total_rec, unpaid_installments, total_all_rec in results:
         due_val = Decimal(str(total_due or 0))
@@ -608,6 +657,12 @@ async def get_reminder_candidates(
         else:
             missing_mobile += 1
 
+        email = clean_email(contract.email)[0]
+        if email:
+            with_email += 1
+        else:
+            missing_email += 1
+
         total_balance_due += balance_due
 
         # Render message
@@ -637,8 +692,10 @@ async def get_reminder_candidates(
                 contract_id=contract.id,
                 reference=contract.reference,
                 customer=clean_name,
-                cid=contract.cid,
-                mobile=digits if has_valid_mobile else None,
+                cid=mask_pii(contract.cid, role) or None,
+                mobile=mask_pii(digits if has_valid_mobile else None, role) or None,
+                email=mask_pii(email, role) or None,
+                has_email=bool(email),
                 region=contract.region,
                 cost_center=contract.cost_center,
                 item=contract.item,
@@ -660,6 +717,8 @@ async def get_reminder_candidates(
         total_eligible=len(candidates),
         with_mobile_count=with_mobile,
         missing_mobile_count=missing_mobile,
+        with_email_count=with_email,
+        missing_email_count=missing_email,
         total_balance_due=round(total_balance_due, 2),
         candidates=candidates,
         templates=templates_list,
@@ -673,10 +732,10 @@ async def send_customer_reminders(
     custom_template: Optional[str] = None,
 ) -> SendRemindersResponse:
     """
-    Dispatch SMS reminders for selected contracts:
-    - Renders text with customer/balance details.
+    Dispatch SMS and email reminders for selected contracts:
+    - Renders text with customer/balance details for each channel.
     - Creates records in `notifications` table.
-    - Sends via SMS gateway or logs simulated transmission.
+    - Sends via SMS gateway / SMTP or logs simulated transmission.
     """
     templates_list = await list_templates(session)
 
@@ -733,12 +792,16 @@ async def send_customer_reminders(
     sent_count = 0
     failed_count = 0
     skipped_no_phone = 0
+    email_sent_count = 0
+    email_failed_count = 0
+    skipped_no_email = 0
 
     now = datetime.now(timezone.utc)
 
-    # Build the dispatch list first so the (slow) HTTP calls can run concurrently
-    # while the database session stays single-threaded.
+    # Build the dispatch lists first so the (slow) HTTP/SMTP calls can run
+    # concurrently while the database session stays single-threaded.
     targets: List[Dict[str, Any]] = []
+    email_targets: List[Dict[str, Any]] = []
 
     for contract, total_due, total_rec, unpaid_installments, total_all_rec in results:
         due_val = Decimal(str(total_due or 0))
@@ -762,9 +825,16 @@ async def send_customer_reminders(
             if audience_template and audience_template.subject
             else ("Cycle-Ended Balance Reminder" if cycle_ended else "EMI Due Reminder")
         )
+        email_audience_template = _audience_template(templates_list, cycle_ended, "email")
+        email_subject = (
+            email_audience_template.subject
+            if email_audience_template and email_audience_template.subject
+            else subject
+        )
 
         raw_phone = str(contract.mobile or "").strip()
         phone = normalize_phone(raw_phone)
+        email = clean_email(contract.email)[0]
 
         if not phone:
             skipped_no_phone += 1
@@ -782,6 +852,9 @@ async def send_customer_reminders(
                     meta=json.dumps({"contract_id": contract.id, "reference": contract.reference}),
                 )
             )
+        if not email:
+            skipped_no_email += 1
+        if not phone and not email:
             continue
 
         clean_name = contract.customer or "Customer"
@@ -812,22 +885,45 @@ async def send_customer_reminders(
         )
         rendered_msg = _render_sms_template(template_text or "", data_dict)
 
-        targets.append(
-            {
-                "contract": contract,
-                "phone": phone,
-                "message": rendered_msg,
-                "subject": subject,
-                "customer": clean_name,
-                "balance_due": balance_due,
-            }
-        )
+        if phone:
+            targets.append(
+                {
+                    "contract": contract,
+                    "phone": phone,
+                    "message": rendered_msg,
+                    "subject": subject,
+                    "customer": clean_name,
+                    "balance_due": balance_due,
+                }
+            )
+
+        if email:
+            email_template_text = _select_template_text(
+                templates_list,
+                template_id,
+                custom_template,
+                cycle_ended,
+                channel="email",
+            )
+            email_body = _render_sms_template(
+                email_template_text or template_text or "", data_dict
+            )
+            email_targets.append(
+                {
+                    "contract": contract,
+                    "email": email,
+                    "body": email_body,
+                    "subject": email_subject,
+                    "customer": clean_name,
+                    "balance_due": balance_due,
+                }
+            )
 
     # Dispatch: real gateway when enabled, otherwise simulate and log.
     gateway_error: Optional[str] = None
     dispatch: List[Optional[SmsSendResult]] = [None] * len(targets)
 
-    if settings.SMS_ENABLED:
+    if settings.SMS_ENABLED and targets:
         client = get_sms_client()
         if not client.is_configured():
             gateway_error = (
@@ -842,6 +938,32 @@ async def send_customer_reminders(
     else:
         for t in targets:
             logger.info("[SMS SIMULATED] To: %s | Message: %s", t["phone"], t["message"])
+
+    smtp_configured = bool(settings.SMTP_HOST) and settings.SMTP_PASSWORD != "changeme"
+    email_dispatch: List[bool] = [False] * len(email_targets)
+    if smtp_configured and email_targets:
+        email_dispatch = list(
+            await asyncio.gather(
+                *(
+                    asyncio.to_thread(
+                        send_email,
+                        t["email"],
+                        t["subject"],
+                        _render_email_html(t["body"]),
+                        t["body"],
+                    )
+                    for t in email_targets
+                )
+            )
+        )
+    else:
+        for t in email_targets:
+            logger.info(
+                "[EMAIL SIMULATED] To: %s | Subject: %s | Body: %s",
+                t["email"],
+                t["subject"],
+                t["body"],
+            )
 
     for target, result in zip(targets, dispatch, strict=True):
         contract = target["contract"]
@@ -888,21 +1010,57 @@ async def send_customer_reminders(
             )
         )
 
+    for target, ok in zip(email_targets, email_dispatch, strict=True):
+        contract = target["contract"]
+        meta = {
+            "contract_id": contract.id,
+            "reference": contract.reference,
+            "customer": target["customer"],
+            "balance_due": target["balance_due"],
+        }
+        if ok:
+            email_sent_count += 1
+        else:
+            email_failed_count += 1
+        session.add(
+            Notification(
+                template_id=template_id,
+                recipient_type="customer",
+                recipient_id=target["email"],
+                channel="email",
+                subject=target["subject"],
+                body=target["body"],
+                status="sent" if ok else "failed",
+                sent_at=now if ok else None,
+                error=None if ok else "Email delivery failed or SMTP not configured",
+                meta=json.dumps(meta),
+            )
+        )
+
     await session.commit()
 
-    summary = f"Dispatched {sent_count} SMS reminder(s)."
-    if failed_count:
-        summary += f" {failed_count} failed."
+    summary = (
+        f"Dispatched {sent_count} SMS and {email_sent_count} email reminder(s)."
+    )
+    if failed_count or email_failed_count:
+        summary += f" {failed_count + email_failed_count} failed."
     if skipped_no_phone:
         summary += f" {skipped_no_phone} skipped without a valid phone number."
+    if skipped_no_email:
+        summary += f" {skipped_no_email} skipped without a valid email address."
     if not settings.SMS_ENABLED:
         summary += " SMS gateway disabled — messages were only logged (simulation)."
+    if not smtp_configured:
+        summary += " SMTP not configured — emails were only logged (simulation)."
 
     return SendRemindersResponse(
         total_targeted=len(contract_ids),
         sent_count=sent_count,
         failed_count=failed_count,
         skipped_no_phone=skipped_no_phone,
+        email_sent_count=email_sent_count,
+        email_failed_count=email_failed_count,
+        skipped_no_email=skipped_no_email,
         message=summary,
     )
 

@@ -68,6 +68,8 @@ class ReminderCandidate(BaseModel):
     customer: str
     cid: Optional[str] = None
     mobile: Optional[str] = None
+    email: Optional[str] = None
+    has_email: bool = False
     region: Optional[str] = None
     cost_center: Optional[str] = None
     item: Optional[str] = None
@@ -85,6 +87,8 @@ class ReminderPreviewResponse(BaseModel):
     total_eligible: int
     with_mobile_count: int
     missing_mobile_count: int
+    with_email_count: int = 0
+    missing_email_count: int = 0
     total_balance_due: float
     candidates: List[ReminderCandidate]
     templates: List[NotificationTemplateResponse]
@@ -101,6 +105,9 @@ class SendRemindersResponse(BaseModel):
     sent_count: int
     failed_count: int
     skipped_no_phone: int
+    email_sent_count: int = 0
+    email_failed_count: int = 0
+    skipped_no_email: int = 0
     message: str
 
 

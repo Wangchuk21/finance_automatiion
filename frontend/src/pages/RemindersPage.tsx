@@ -13,6 +13,7 @@ import {
   Search,
   RefreshCw,
   MessageSquare,
+  Mail,
   Sparkles,
   Save,
   X,
@@ -70,9 +71,12 @@ const SMS_TAGS = [
 const CYCLE_ENDED_TEMPLATE_NAME = "Cycle-Ended Balance Reminder";
 
 function templateLabel(template: NotificationTemplate): string {
-  return template.name === CYCLE_ENDED_TEMPLATE_NAME
-    ? "Cycle ended, balance unpaid"
-    : "Active EMI cycle";
+  const audience =
+    template.name === CYCLE_ENDED_TEMPLATE_NAME ||
+    template.name === "Cycle-Ended Balance Reminder (Email)"
+      ? "Cycle ended, balance unpaid"
+      : "Active EMI cycle";
+  return template.channel === "email" ? `${audience} (Email)` : audience;
 }
 
 export function RemindersPage() {
@@ -94,6 +98,12 @@ export function RemindersPage() {
   const [templateDraft, setTemplateDraft] = React.useState("");
   const [savingTemplate, setSavingTemplate] = React.useState(false);
   const loadedTemplateIdRef = React.useRef<number | undefined>(undefined);
+  const [selectedEmailTemplateId, setSelectedEmailTemplateId] = React.useState<number | undefined>(
+    undefined
+  );
+  const [emailTemplateDraft, setEmailTemplateDraft] = React.useState("");
+  const [savingEmailTemplate, setSavingEmailTemplate] = React.useState(false);
+  const loadedEmailTemplateIdRef = React.useRef<number | undefined>(undefined);
   const [selectedContractIds, setSelectedContractIds] = React.useState<Set<number>>(new Set());
 
   // Filter states
@@ -107,6 +117,8 @@ export function RemindersPage() {
   const [totalEligible, setTotalEligible] = React.useState(0);
   const [withMobileCount, setWithMobileCount] = React.useState(0);
   const [missingMobileCount, setMissingMobileCount] = React.useState(0);
+  const [withEmailCount, setWithEmailCount] = React.useState(0);
+  const [missingEmailCount, setMissingEmailCount] = React.useState(0);
   const [totalBalanceDue, setTotalBalanceDue] = React.useState(0);
 
   // Dispatch state & confirmation modal
@@ -135,23 +147,30 @@ export function RemindersPage() {
       setTotalEligible(data.total_eligible);
       setWithMobileCount(data.with_mobile_count);
       setMissingMobileCount(data.missing_mobile_count);
+      setWithEmailCount(data.with_email_count);
+      setMissingEmailCount(data.missing_email_count);
       setTotalBalanceDue(data.total_balance_due);
 
-      if (!selectedTemplateId && data.templates.length > 0) {
-        setSelectedTemplateId(data.templates[0].id);
+      const smsTemplates = data.templates.filter((t) => t.channel !== "email");
+      const emailTemplates = data.templates.filter((t) => t.channel === "email");
+      if (!selectedTemplateId && smsTemplates.length > 0) {
+        setSelectedTemplateId(smsTemplates[0].id);
+      }
+      if (!selectedEmailTemplateId && emailTemplates.length > 0) {
+        setSelectedEmailTemplateId(emailTemplates[0].id);
       }
     } catch (err) {
       showBanner("Failed to load candidates", err instanceof Error ? err.message : "Network error", true);
     } finally {
       setLoading(false);
     }
-  }, [selectedBucket, cycleStatus, regionFilter, minBalance, selectedTemplateId]);
+  }, [selectedBucket, cycleStatus, regionFilter, minBalance, selectedTemplateId, selectedEmailTemplateId]);
 
   // Fetch history
   const loadHistory = React.useCallback(async () => {
     try {
       setHistoryLoading(true);
-      const data = await notificationsApi.getHistory({ channel: "sms", limit: 50 });
+      const data = await notificationsApi.getHistory({ limit: 50 });
       setHistoryItems(data.items);
     } catch (err) {
       showBanner("Failed to load notification history", err instanceof Error ? err.message : "Network error", true);
@@ -177,6 +196,7 @@ export function RemindersPage() {
         c.customer.toLowerCase().includes(q) ||
         c.reference.toLowerCase().includes(q) ||
         (c.mobile && c.mobile.includes(q)) ||
+        (c.email && c.email.toLowerCase().includes(q)) ||
         (c.cid && c.cid.includes(q)) ||
         (c.item && c.item.toLowerCase().includes(q))
     );
@@ -185,9 +205,9 @@ export function RemindersPage() {
   // Selection handlers
   const handleSelectAll = (checked: boolean) => {
     if (checked) {
-      // Select all currently visible candidates with a valid phone number
+      // Select all currently visible candidates reachable by SMS or email
       const validIds = filteredCandidates
-        .filter((c) => Boolean(c.mobile))
+        .filter((c) => Boolean(c.mobile) || Boolean(c.email))
         .map((c) => c.contract_id);
       setSelectedContractIds(new Set(validIds));
     } else {
@@ -222,7 +242,7 @@ export function RemindersPage() {
         template_id: selectedTemplateId,
       });
 
-      showBanner("SMS Reminders Dispatched", res.message, false);
+      showBanner("Reminders Dispatched", res.message, false);
 
       setConfirmModalOpen(false);
       setSelectedContractIds(new Set());
@@ -234,7 +254,10 @@ export function RemindersPage() {
     }
   };
 
-  const activeTemplate = templates.find((t) => t.id === selectedTemplateId);
+  const smsTemplates = templates.filter((t) => t.channel !== "email");
+  const emailTemplates = templates.filter((t) => t.channel === "email");
+  const activeTemplate = smsTemplates.find((t) => t.id === selectedTemplateId);
+  const activeEmailTemplate = emailTemplates.find((t) => t.id === selectedEmailTemplateId);
 
   React.useEffect(() => {
     if (activeTemplate && loadedTemplateIdRef.current !== activeTemplate.id) {
@@ -242,6 +265,13 @@ export function RemindersPage() {
       setTemplateDraft(activeTemplate.body_template);
     }
   }, [activeTemplate]);
+
+  React.useEffect(() => {
+    if (activeEmailTemplate && loadedEmailTemplateIdRef.current !== activeEmailTemplate.id) {
+      loadedEmailTemplateIdRef.current = activeEmailTemplate.id;
+      setEmailTemplateDraft(activeEmailTemplate.body_template);
+    }
+  }, [activeEmailTemplate]);
 
   const handleSaveTemplate = async () => {
     if (!activeTemplate || !templateDraft.trim()) return;
@@ -266,16 +296,39 @@ export function RemindersPage() {
     }
   };
 
+  const handleSaveEmailTemplate = async () => {
+    if (!activeEmailTemplate || !emailTemplateDraft.trim()) return;
+    try {
+      setSavingEmailTemplate(true);
+      const updated = await notificationsApi.updateTemplate(activeEmailTemplate.id, {
+        body_template: emailTemplateDraft,
+        subject: activeEmailTemplate.subject,
+      });
+      setTemplates((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      setEmailTemplateDraft(updated.body_template);
+      showBanner("Email template saved", "Future reminders will use this message.", false);
+      await loadCandidates();
+    } catch (err) {
+      showBanner(
+        "Failed to save email template",
+        err instanceof Error ? err.message : "Only administrators can edit templates.",
+        true,
+      );
+    } finally {
+      setSavingEmailTemplate(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold text-text-primary">
-            Customer Payment Reminders (SMS)
+            Customer Payment Reminders (SMS &amp; Email)
           </h1>
           <p className="text-text-secondary mt-1 text-sm">
-            Generate and dispatch SMS payment reminders to customers with unpaid balances, including those whose EMI cycle has ended.
+            Generate and dispatch SMS and email payment reminders to customers with unpaid balances, including those whose EMI cycle has ended.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -381,6 +434,34 @@ export function RemindersPage() {
                 </div>
               </CardContent>
             </Card>
+
+            <Card>
+              <CardContent className="p-4 flex items-center justify-between">
+                <div>
+                  <p className="text-xs text-text-secondary font-medium">Ready for Email</p>
+                  <p className="text-2xl font-bold text-success mt-1 tabular-nums">
+                    {withEmailCount.toLocaleString()}
+                  </p>
+                </div>
+                <div className="p-2.5 rounded-lg bg-success/10 text-success">
+                  <Mail className="h-5 w-5" />
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardContent className="p-4 flex items-center justify-between">
+                <div>
+                  <p className="text-xs text-text-secondary font-medium">Missing Email Address</p>
+                  <p className="text-2xl font-bold text-warning-dark mt-1 tabular-nums">
+                    {missingEmailCount.toLocaleString()}
+                  </p>
+                </div>
+                <div className="p-2.5 rounded-lg bg-warning/10 text-warning">
+                  <Mail className="h-5 w-5" />
+                </div>
+              </CardContent>
+            </Card>
           </div>
 
           {/* Main Action Banner */}
@@ -410,7 +491,7 @@ export function RemindersPage() {
                   className="h-8 text-xs gap-1.5 bg-primary text-primary-foreground hover:bg-primary-dark"
                 >
                   <Send className="h-3.5 w-3.5" />
-                  <span>Send SMS Reminders ({selectedCount})</span>
+                  <span>Send SMS &amp; Email ({selectedCount})</span>
                 </Button>
               </div>
             </div>
@@ -543,7 +624,7 @@ export function RemindersPage() {
                     onChange={(e) => setSelectedTemplateId(Number(e.target.value))}
                     className="h-8 rounded-md border border-border bg-card px-2 text-xs text-text-primary focus:outline-none focus:ring-1 focus:ring-primary"
                   >
-                    {templates.map((t) => (
+                    {smsTemplates.map((t) => (
                       <option key={t.id} value={t.id}>
                         {templateLabel(t)}
                       </option>
@@ -587,6 +668,63 @@ export function RemindersPage() {
             </CardContent>
           </Card>
 
+          {/* Email Message Customization Card */}
+          {emailTemplates.length > 0 && (
+            <Card>
+              <CardHeader className="py-3 px-4 border-b border-border">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <CardTitle className="text-sm font-semibold flex items-center gap-1.5">
+                      <Mail className="h-4 w-4" /> Email Message
+                    </CardTitle>
+                    <CardDescription className="text-xs">
+                      {isAdmin
+                        ? "Edit the email body for the selected group, then save it for future reminders."
+                        : "Preview of the email messages sent to customers."}
+                    </CardDescription>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label="Email template"
+                      value={selectedEmailTemplateId ?? ""}
+                      onChange={(e) => setSelectedEmailTemplateId(Number(e.target.value))}
+                      className="h-8 rounded-md border border-border bg-card px-2 text-xs text-text-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                    >
+                      {emailTemplates.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {templateLabel(t)}
+                        </option>
+                      ))}
+                    </select>
+                    {isAdmin && (
+                      <Button
+                        size="sm"
+                        onClick={handleSaveEmailTemplate}
+                        disabled={!activeEmailTemplate || savingEmailTemplate || !emailTemplateDraft.trim()}
+                      >
+                        <Save className="h-3.5 w-3.5 mr-1.5" />
+                        {savingEmailTemplate ? "Saving..." : "Save message"}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </CardHeader>
+              <CardContent className="p-4 bg-neutral-light/20">
+                <textarea
+                  value={emailTemplateDraft}
+                  onChange={(e) => setEmailTemplateDraft(e.target.value)}
+                  readOnly={!isAdmin}
+                  rows={4}
+                  className="w-full text-xs font-mono bg-card border border-border rounded-lg p-3 text-text-primary leading-relaxed focus:outline-none focus:ring-1 focus:ring-primary resize-y"
+                />
+                <div className="text-[11px] text-text-secondary mt-2">
+                  Subject: {activeEmailTemplate?.subject || "EMI Payment Reminder"} • Available tags:{" "}
+                  {SMS_TAGS.map((tag) => `{${tag}}`).join(", ")}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
           {/* Candidates Table */}
           <Card>
             <CardHeader className="py-3 px-4 border-b border-border flex flex-row items-center justify-between">
@@ -595,7 +733,7 @@ export function RemindersPage() {
                   Eligible Overdue Customers ({filteredCandidates.length})
                 </CardTitle>
                 <CardDescription className="text-xs">
-                  Select customers and click Send Reminders to trigger SMS dispatch.
+                  Select customers and click Send Reminders to dispatch SMS and email messages.
                 </CardDescription>
               </div>
             </CardHeader>
@@ -609,9 +747,10 @@ export function RemindersPage() {
                           type="checkbox"
                           checked={
                             filteredCandidates.length > 0 &&
-                            filteredCandidates.filter((c) => Boolean(c.mobile)).length > 0 &&
+                            filteredCandidates.filter((c) => Boolean(c.mobile) || Boolean(c.email))
+                              .length > 0 &&
                             filteredCandidates
-                              .filter((c) => Boolean(c.mobile))
+                              .filter((c) => Boolean(c.mobile) || Boolean(c.email))
                               .every((c) => selectedContractIds.has(c.contract_id))
                           }
                           onChange={(e) => handleSelectAll(e.target.checked)}
@@ -621,6 +760,7 @@ export function RemindersPage() {
                       </th>
                       <th className="p-3 text-left">Customer</th>
                       <th className="p-3 text-left">Mobile / Phone</th>
+                      <th className="p-3 text-left">Email</th>
                       <th className="p-3 text-left">Reference / Item</th>
                       <th className="p-3 text-left">Location</th>
                       <th className="p-3 text-left">Aging / Alert</th>
@@ -631,13 +771,13 @@ export function RemindersPage() {
                   <tbody className="divide-y divide-border/60">
                     {loading ? (
                       <tr>
-                        <td colSpan={8} className="p-8 text-center text-text-secondary">
+                        <td colSpan={9} className="p-8 text-center text-text-secondary">
                           Loading overdue accounts...
                         </td>
                       </tr>
                     ) : filteredCandidates.length === 0 ? (
                       <tr>
-                        <td colSpan={8} className="p-8 text-center text-text-secondary">
+                        <td colSpan={9} className="p-8 text-center text-text-secondary">
                           No overdue accounts match your active filters.
                         </td>
                       </tr>
@@ -645,6 +785,7 @@ export function RemindersPage() {
                       filteredCandidates.map((c) => {
                         const isSelected = selectedContractIds.has(c.contract_id);
                         const hasPhone = Boolean(c.mobile);
+                        const hasEmail = Boolean(c.email);
                         return (
                           <tr
                             key={c.contract_id}
@@ -657,7 +798,7 @@ export function RemindersPage() {
                               <input
                                 type="checkbox"
                                 checked={isSelected}
-                                disabled={!isAdmin || !hasPhone}
+                                disabled={!isAdmin || (!hasPhone && !hasEmail)}
                                 onChange={() => handleToggleRow(c.contract_id)}
                                 className="rounded border-border text-primary focus:ring-primary disabled:opacity-30"
                               />
@@ -683,6 +824,17 @@ export function RemindersPage() {
                               ) : (
                                 <Badge variant="critical" className="text-[10px]">
                                   No phone
+                                </Badge>
+                              )}
+                            </td>
+                            <td className="p-3">
+                              {hasEmail ? (
+                                <Badge variant="success" className="text-[10px] font-mono max-w-[180px] truncate block">
+                                  {c.email}
+                                </Badge>
+                              ) : (
+                                <Badge variant="critical" className="text-[10px]">
+                                  No email
                                 </Badge>
                               )}
                             </td>
@@ -739,7 +891,7 @@ export function RemindersPage() {
             <div>
               <CardTitle className="text-sm font-semibold">Sent Reminder Logs</CardTitle>
               <CardDescription className="text-xs">
-                History of SMS payment reminders dispatched to customers.
+                History of SMS and email payment reminders dispatched to customers.
               </CardDescription>
             </div>
             <Button
@@ -820,9 +972,9 @@ export function RemindersPage() {
       <Dialog open={confirmModalOpen} onOpenChange={setConfirmModalOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Confirm SMS Reminders</DialogTitle>
+            <DialogTitle>Confirm SMS &amp; Email Reminders</DialogTitle>
             <DialogDescription>
-              You are about to dispatch SMS payment reminders to{" "}
+              You are about to dispatch SMS and email payment reminders to{" "}
               <strong>{selectedCount}</strong> customer{selectedCount > 1 ? "s" : ""}.
             </DialogDescription>
           </DialogHeader>
@@ -841,7 +993,7 @@ export function RemindersPage() {
               </div>
               <div className="flex justify-between">
                 <span className="text-text-secondary">Channel:</span>
-                <span className="font-semibold text-text-primary">SMS (Bhutan Telecom)</span>
+                <span className="font-semibold text-text-primary">SMS (Bhutan Telecom) + Email</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-text-secondary">Template:</span>
@@ -852,7 +1004,7 @@ export function RemindersPage() {
             </div>
 
             <p className="text-text-secondary text-[11px]">
-              Each recipient will receive a customized SMS containing their name, contract reference, device, and exact overdue balance due.
+              Each recipient will receive a customized SMS (when a valid phone number exists) and an email (when a valid email address exists) containing their name, contract reference, device, and exact overdue balance due.
             </p>
           </div>
 

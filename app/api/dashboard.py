@@ -12,7 +12,7 @@ from sqlalchemy import func, select, case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.as_of import parse_as_of_month
-from app.core.auth import get_current_user, require_domain, require_not_must_change_password
+from app.core.auth import get_current_user, mask_pii, require_domain, require_not_must_change_password
 from app.core.metrics import calculate_months_left
 from app.db.session import get_session
 from app.models import Contract, Installment, InstallmentStatus, ContractState, Upload, UploadStatus, User
@@ -624,6 +624,7 @@ async def get_cost_center_contracts_data(
     region: Optional[str] = None,
     channel: Optional[str] = None,
     as_of_date: Optional[date] = None,
+    role: str = "admin",
 ) -> List[dict]:
     """List the individual contracts/customers under one cost centre.
 
@@ -676,6 +677,7 @@ async def get_cost_center_contracts_data(
             Contract.customer,
             Contract.cid,
             Contract.mobile,
+            Contract.email,
             Contract.item,
             Contract.brand,
             Contract.ministry_agency,
@@ -709,6 +711,7 @@ async def get_cost_center_contracts_data(
                 "customer": r.customer or "",
                 "cid": r.cid or "",
                 "mobile": r.mobile or "",
+                "email": mask_pii(r.email, role),
                 "item": r.item or "",
                 "brand": r.brand or "",
                 "ministry_agency": r.ministry_agency or "",
@@ -1038,7 +1041,8 @@ async def get_cost_center_contracts(
 ):
     from_date, to_date, as_of_date = resolve_bounds_with_as_of(preset, from_, to, as_of)
     return await get_cost_center_contracts_data(
-        session, cost_center, from_date, to_date, region, channel, as_of_date
+        session, cost_center, from_date, to_date, region, channel, as_of_date,
+        role=current_user.role,
     )
 
 
@@ -1307,6 +1311,7 @@ async def get_overdue_report(
             Contract.customer,
             Contract.cid,
             Contract.mobile,
+            Contract.email,
             Contract.region,
             cc_label.label("cost_center"),
             Contract.brand,
@@ -1335,6 +1340,7 @@ async def get_overdue_report(
                 "customer": r.customer or "",
                 "cid": r.cid or "",
                 "mobile": r.mobile or "",
+                "email": mask_pii(r.email, current_user.role),
                 "region": r.region or "",
                 "cost_center": r.cost_center,
                 "brand": r.brand or "",
