@@ -45,11 +45,11 @@ const roleLabels: Record<UserRole, string> = {
 };
 
 const roleColors: Record<UserRole, string> = {
-  admin: "bg-critical/10 text-critical border-critical/20",
-  finance_uploader: "bg-warning/10 text-warning border-warning/20",
-  viewer: "bg-neutral-light text-neutral dark:bg-neutral-light/20",
-  finance_due: "bg-primary/10 text-primary border-primary/20",
-  sales_stock: "bg-success/10 text-success border-success/20",
+  admin: "bg-critical-light text-critical-dark border border-critical/30",
+  finance_uploader: "bg-warning-light text-warning-dark border border-warning/30",
+  viewer: "bg-neutral-light text-text-primary border border-neutral/40",
+  finance_due: "bg-primary-light text-primary-dark border border-primary/30",
+  sales_stock: "bg-success-light text-success-dark border border-success/30",
 };
 
 const ROLE_OPTIONS: UserRole[] = [
@@ -498,7 +498,9 @@ export function SettingsPage() {
           <DialogHeader>
             <DialogTitle>Edit Role</DialogTitle>
             <DialogDescription>
-              Change the role for <strong>{editUser?.username}</strong>. This takes effect immediately.
+              Change the role for <strong>{editUser?.username}</strong> (currently{" "}
+              <strong>{editUser ? roleLabels[editUser.role as UserRole] || editUser.role : ""}</strong>).
+              This takes effect immediately.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
@@ -515,9 +517,9 @@ export function SettingsPage() {
                   <SelectValue placeholder="Select role" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="admin">Admin</SelectItem>
-                  <SelectItem value="finance_uploader">Finance Uploader</SelectItem>
-                  <SelectItem value="viewer">Viewer</SelectItem>
+                  {ROLE_OPTIONS.map((role) => (
+                    <SelectItem key={role} value={role}>{roleLabels[role]}</SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>
